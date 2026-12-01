@@ -16,6 +16,7 @@ class Entry(TypedDict):
     complete: bool
     filename: NotRequired[str]
     title: NotRequired[str]
+    summary: NotRequired[str]
     title_next: NotRequired[str]
     title_until: NotRequired[str]
 
@@ -60,16 +61,18 @@ def episode_filename(date: str, title: str) -> str:
 
 
 def publish_audio(output: Path, work: Path, episode: Episode, date: str, hour: str,
-                  media: list[str]) -> None:
+                  media: list[str], summary: str) -> None:
     playlist = work / "concat.txt"
     playlist.write_text("".join(f"file '{mid}.mp3'\n" for mid in media), encoding="ascii")
     temp = output.with_name(f".{output.stem}.tmp")
     try:
         date_tag = f"{date}T{hour}"
+        metadata = ["-metadata", f"title={episode.title}", "-metadata", f"date={date_tag}"]
+        if summary:
+            metadata.extend(["-metadata", f"description={summary}",
+                             "-metadata", f"comment={summary}"])
         ffmpeg("-f", "concat", "-safe", "1", "-i", str(playlist), "-c", "copy",
-               "-id3v2_version", "4", "-metadata", f"title={episode.title}",
-               "-metadata", f"date={date_tag}", "-metadata", f"comment={episode.summary}",
-               "-f", "mp3", str(temp))
+               "-id3v2_version", "4", *metadata, "-f", "mp3", str(temp))
         temp.replace(output)
     finally:
         temp.unlink(missing_ok=True)
@@ -103,16 +106,19 @@ class Library:
         temp.replace(self.index)
 
     def record(self, episode: Episode, date: str, media: list[str], complete: bool,
-               filename: str) -> None:
+               filename: str, summary: str | None = None) -> None:
         entry = self.state["entries"].get(episode.id)
         if entry is None:
             now = datetime.now(timezone.utc)
             entry = {"date": date, "media": media, "complete": complete,
                      "filename": filename, "title": episode.title,
+                     "summary": episode.summary if summary is None else summary,
                      "title_next": (now + timedelta(minutes=15)).isoformat(),
                      "title_until": (now + timedelta(hours=6)).isoformat()}
         else:
             entry.update(date=date, media=media, complete=complete, filename=filename)
+            if summary is not None:
+                entry["summary"] = summary
         self.state["entries"][episode.id] = entry
         self.save()
 
@@ -142,14 +148,16 @@ class Library:
             if episode is None:
                 logging.warning("Épisode %s absent de la page OHdio pendant le suivi du titre", episode_id)
                 continue
-            if episode.title == entry.get("title"):
+            if (episode.title == entry.get("title")
+                    and (not episode.summary or episode.summary == entry.get("summary", ""))):
                 continue
             try:
-                self.update_title(episode, entry)
+                self.update_metadata(episode, entry)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
-                logging.warning("Épisode %s : mise à jour du titre impossible : %s", episode_id, error)
+                logging.warning("Épisode %s : mise à jour des métadonnées impossible : %s",
+                                episode_id, error)
 
-    def update_title(self, episode: Episode, entry: Entry) -> None:
+    def update_metadata(self, episode: Episode, entry: Entry) -> None:
         self.set_show_title(episode.show_title)
         filename = entry["filename"]
         if Path(filename).name != filename or "\\" in filename:
@@ -157,22 +165,28 @@ class Library:
         source = self.output / filename
         destination = self.output / episode_filename(entry["date"], episode.title)
         temp = source.with_name(f".{source.stem}.tmp")
+        summary = episode.summary or entry.get("summary", "")
         same_file = destination == source
         if not same_file and destination.exists() and source.samefile(destination):
             names = {unicodedata.normalize("NFC", path.name) for path in self.output.iterdir()}
             same_file = unicodedata.normalize("NFC", destination.name) not in names
         try:
+            metadata = ["-metadata", f"title={episode.title}"]
+            if summary:
+                metadata.extend(["-metadata", f"description={summary}",
+                                 "-metadata", f"comment={summary}"])
             ffmpeg("-i", str(source), "-map", "0", "-map_metadata", "0", "-c", "copy",
-                   "-id3v2_version", "4", "-metadata", f"title={episode.title}",
-                   "-f", "mp3", str(temp))
+                   "-id3v2_version", "4", *metadata, "-f", "mp3", str(temp))
             if not same_file:
                 with destination.open("xb"):
                     pass
                 old_title = entry.get("title")
+                old_summary = entry.get("summary")
                 try:
                     temp.replace(destination)
                     entry["filename"] = destination.name
                     entry["title"] = episode.title
+                    entry["summary"] = summary
                     self.save()
                 except (OSError, ValueError):
                     entry["filename"] = filename
@@ -180,6 +194,10 @@ class Library:
                         entry.pop("title", None)
                     else:
                         entry["title"] = old_title
+                    if old_summary is None:
+                        entry.pop("summary", None)
+                    else:
+                        entry["summary"] = old_summary
                     destination.unlink(missing_ok=True)
                     raise
                 source.unlink()
@@ -211,10 +229,11 @@ class Library:
                         raise
                     entry["filename"] = destination.name
                 entry["title"] = episode.title
+                entry["summary"] = summary
                 self.save()
         finally:
             temp.unlink(missing_ok=True)
-        logging.info("Épisode %s : titre mis à jour : %s", episode.id, episode.title)
+        logging.info("Épisode %s : métadonnées mises à jour", episode.id)
 
     def publish(self, episode: Episode, date: str, hour: str, expected: int) -> bool:
         entries = self.state["entries"]
@@ -257,6 +276,7 @@ class Library:
             logging.warning("Épisode %s : liste audio incomplète ou modifiée, fichier conservé", episode.id)
             return False
 
+        summary = episode.summary or (entry.get("summary", "") if entry else "")
         ready: list[str] = []
         for mid in episode.media:
             path = self.work / f"{mid}.mp3"
@@ -269,19 +289,20 @@ class Library:
                     break
             ready.append(mid)
             if len(ready) == 1 and len(episode.media) > 1 and not previous:
-                publish_audio(output, self.work, episode, date, hour, ready)
+                publish_audio(output, self.work, episode, date, hour, ready, summary)
                 previous = ready.copy()
-                self.record(episode, date, ready.copy(), False, filename)
+                self.record(episode, date, ready.copy(), False, filename, summary)
                 logging.info("%s : partiel (1 segment)", output)
         complete = bool(ready) and len(ready) >= expected and len(ready) == len(episode.media)
         if not ready or len(ready) < len(previous):
             return False
 
         if ready != previous:
-            publish_audio(output, self.work, episode, date, hour, ready)
+            publish_audio(output, self.work, episode, date, hour, ready, summary)
             logging.info("%s : %s (%d segment(s))", output, "complet" if complete else "partiel", len(ready))
 
-        self.record(episode, date, ready, complete, filename)
+        self.record(episode, date, ready, complete, filename,
+                    summary if ready != previous else None)
         if complete:
             for mid in ready:
                 (self.work / f"{mid}.mp3").unlink(missing_ok=True)
