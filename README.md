@@ -20,6 +20,10 @@ ce nom peut être inconnu jusqu'à la première récupération d'épisodes.
 
 Le dossier par défaut est `./podcasts`. Conserve son sous-dossier caché
 `.ohdio` : il permet la déduplication et la reprise.
+Si un épisode complet indexé est introuvable, OhLibre signale l'erreur sans
+le retélécharger. Vérifie le montage de la bibliothèque ou restaure le fichier
+à son emplacement d'origine ; les vérifications reprendront lorsqu'il sera
+de nouveau accessible.
 
 ## Avec Docker
 

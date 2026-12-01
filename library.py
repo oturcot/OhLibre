@@ -235,6 +235,13 @@ class Library:
         old = self.output / f"{date}-{episode.id}.mp3"
         if entry and filename is None and old.is_file():
             filename = old.name
+        if entry and entry["complete"]:
+            published = self.output / filename if filename is not None else old
+            if not published.is_file():
+                raise FileNotFoundError(
+                    f"Épisode {episode.id} déjà publié mais fichier introuvable : {published}; "
+                    "vérifier le montage ou restaurer le fichier"
+                )
         if filename is None:
             filename = episode_filename(date, episode.title)
             output = self.output / filename
