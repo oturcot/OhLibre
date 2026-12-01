@@ -48,21 +48,24 @@ Suivre aussi les instructions de [AGENTS.md](../AGENTS.md).
   `python3 -m unittest discover -s tests -v`. Ajouter `OHDIO_LIVE_TEST=1`
   pour tester les six émissions et décoder des extraits réseau sans les garder.
   Les tests hors réseau utilisent des sons générés.
-- Les PR autorisées exécutent les tests applicatifs et réseau sans construire
-  d'image ni créer de conteneur. Pour une PR externe, le propriétaire doit
-  approuver le commit courant; un nouveau commit exige une nouvelle approbation.
-  Les protections GitHub décrites dans le README sont indispensables : un
-  workflow proposé par une PR ne peut pas protéger lui-même le runner.
+- Les PR autorisées exécutent les tests applicatifs et réseau, construisent les
+  images amd64 et arm64, puis testent et archivent ces images. Pour une PR
+  externe, le propriétaire doit approuver le commit courant; un nouveau commit
+  exige une nouvelle approbation. Les protections GitHub décrites dans le README
+  sont indispensables : un workflow proposé par une PR ne peut pas protéger
+  lui-même le runner.
   Les issues externes ne déclenchent pas d'assignation automatique sur le runner.
-- Après fusion et avant les releases, construire, recharger et tester les images
-  amd64 et arm64 ainsi que le montage hôte. Tous les jobs utilisent le runner
-  auto-hébergé Linux x64; Docker Engine, Docker Compose, FFmpeg et `ffprobe`
-  doivent être accessibles au compte du runner. QEMU fournit l'émulation ARM64.
+- Après fusion, réutiliser les archives des PR uniquement si l'arbre source
+  correspond exactement; sinon, reconstruire. Avant les releases, retester les
+  mêmes images archivées, sans les reconstruire, ainsi que le montage hôte. Tous
+  les jobs utilisent le runner auto-hébergé Linux x64; Docker Engine, Docker
+  Compose, FFmpeg et `ffprobe` doivent être accessibles au compte du runner.
+  QEMU fournit l'émulation ARM64.
 - Conserver le statut requis `CI / gated tests` et les protections de branches.
-  Les archives des images testées sont conservées sept jours sur le runner,
-  dans `RUNNER_WORKSPACE/.ohlibre-image-archives`, puis supprimées lors d'un
-  prochain empaquetage. Les jobs doivent partager cet espace persistant;
-  `flock` et `sha256sum` doivent être disponibles sur le runner.
+  Les archives des images testées sont conservées sept jours sur GitHub et sur
+  le runner, dans `RUNNER_WORKSPACE/.ohlibre-image-archives`, puis supprimées
+  lors d'un prochain empaquetage. Les jobs doivent partager cet espace
+  persistant; `flock` et `sha256sum` doivent être disponibles sur le runner.
 
 ## Publication
 
