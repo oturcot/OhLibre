@@ -25,6 +25,19 @@ function copy(source, stable, name) {
   fs.copyFileSync(path.join(source, name), destination);
 }
 
+function pinPythonImage(stable, digest) {
+  if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new Error("Invalid Python image digest.");
+  const file = path.join(stable, "Dockerfile");
+  const current = fs.readFileSync(file, "utf8");
+  const updated = current.replace(
+    /^FROM python:3\.13-slim(?:@sha256:[0-9a-f]{64})?$/m,
+    `FROM python:3.13-slim@${digest}`,
+  );
+  if (!/^FROM python:3\.13-slim(?:@sha256:[0-9a-f]{64})?$/m.test(current))
+    throw new Error("Unexpected Dockerfile base image; refusing to pin it.");
+  fs.writeFileSync(file, updated);
+}
+
 function actionUpdates(diff) {
   const removed = new Map();
   const added = new Map();
@@ -105,11 +118,17 @@ function promote({ source, stable, sha }) {
   }
 
   updateActions(stable, updates);
-  if (changes.includes(".github/python-image-digest")) copy(source, stable, ".github/python-image-digest");
   if (changes.includes("Dockerfile")) {
     const patch = git("diff", "--binary", `${sha}^1`, sha, "--", "Dockerfile");
     execFileSync("git", ["-C", stable, "apply", "--3way", "-"], { input: patch, stdio: ["pipe", "inherit", "inherit"] });
   }
+  if (changes.includes(".github/python-image-digest")) {
+    copy(source, stable, ".github/python-image-digest");
+    const digest = fs.readFileSync(path.join(source, ".github/python-image-digest"), "utf8").trim();
+    pinPythonImage(stable, digest);
+  }
 }
 
-module.exports = { promote, actionUpdates, updateActions, bootstrap, bootstrapFiles, marker };
+module.exports = {
+  promote, actionUpdates, updateActions, pinPythonImage, bootstrap, bootstrapFiles, marker,
+};

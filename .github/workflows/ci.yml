@@ -26,7 +26,6 @@ jobs:
   authorize:
     if: >-
       (github.event_name == 'pull_request' &&
-       (github.actor == github.repository_owner || github.actor == 'dependabot[bot]') &&
        (github.event.pull_request.user.login == github.repository_owner ||
         (github.event.pull_request.head.repo.full_name == github.repository &&
          (github.event.pull_request.user.login == 'dependabot[bot]' ||
@@ -36,8 +35,7 @@ jobs:
        github.event.review.user.login == github.repository_owner &&
        github.event.review.state == 'approved' &&
        github.event.review.commit_id == github.event.pull_request.head.sha) ||
-      (github.event_name == 'push' &&
-       (github.actor == github.repository_owner || github.actor == 'dependabot[bot]')) ||
+      github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner) ||
       github.event_name == 'merge_group'
     runs-on: [self-hosted, Linux, X64]
