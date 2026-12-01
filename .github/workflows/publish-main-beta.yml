@@ -22,8 +22,10 @@ jobs:
     if: >-
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
-       (github.event.workflow_run.actor.login == github.repository_owner ||
-        github.event.workflow_run.actor.login == 'dependabot[bot]')) ||
+       github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.conclusion == 'success') ||
       (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
        github.actor == github.repository_owner)
@@ -47,7 +49,7 @@ jobs:
           command -v flock
           command -v sha256sum
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=100" \
-            --jq '.workflow_runs[] | select(.event == "push" and .head_branch == "main" and .conclusion == "success") | [.head_sha, .id] | @tsv' > "$RUNNER_TEMP/runs"
+            --jq '.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" and .conclusion == "success") | [.head_sha, .id] | @tsv' > "$RUNNER_TEMP/runs"
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name' > "$RUNNER_TEMP/releases"
           declare -A released=()

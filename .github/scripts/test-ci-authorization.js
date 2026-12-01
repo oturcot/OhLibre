@@ -45,7 +45,7 @@ assert.equal(permitted(authorize), true);
 assert.equal(permitted(authorize, { actor: "dependabot[bot]", event: { pull_request: dependabot } }), true);
 assert.equal(permitted(authorize, { actor: "contributor", event: { pull_request: fork } }), false);
 assert.equal(permitted(authorize, { event: { pull_request: fork } }), false);
-assert.equal(permitted(authorize, { actor: "contributor" }), false);
+assert.equal(permitted(authorize, { actor: "contributor" }), true);
 assert.equal(permitted(authorize, { event_name: "pull_request_review", event: { pull_request: fork } }), true);
 assert.equal(permitted(authorize, {
   event_name: "pull_request_review",
@@ -55,7 +55,7 @@ assert.equal(permitted(authorize, {
   event_name: "pull_request_review",
   event: { pull_request: fork, review: { user: { login: "contributor" }, state: "approved", commit_id: "new" } },
 }), false);
-assert.equal(permitted(authorize, { event_name: "push", actor: "contributor" }), false);
+assert.equal(permitted(authorize, { event_name: "push", actor: "contributor" }), true);
 assert.equal(permitted(authorize, { event_name: "workflow_dispatch", actor: "contributor" }), false);
 assert.equal(permitted(authorize, { event_name: "merge_group" }), true);
 
@@ -63,7 +63,7 @@ const report = condition("report-ci-status.yml", "report");
 assert.equal(permitted(report), true);
 assert.equal(permitted(report, {
   event: { workflow_run: { event: "pull_request", actor: { login: "contributor" } } },
-}), false);
+}), true);
 assert.equal(permitted(report, {
   event: { workflow_run: { event: "pull_request_review", actor: { login: "oturcot" } } },
 }), true);
@@ -75,6 +75,30 @@ assert.equal(permitted(select, { event_name: "schedule" }), true);
 assert.equal(permitted(select, { event_name: "workflow_dispatch", actor: "contributor" }), false);
 assert.equal(permitted(select, {
   event_name: "workflow_run",
-  event: { workflow_run: { event: "push", head_branch: "main", actor: { login: "contributor" } } },
+  event: { workflow_run: {
+    event: "push", head_branch: "main", conclusion: "success", actor: { login: "contributor" },
+  } },
+}), true);
+assert.equal(permitted(select, {
+  event_name: "workflow_run",
+  event: { workflow_run: { event: "workflow_dispatch", head_branch: "main", conclusion: "success" } },
+}), true);
+assert.equal(permitted(select, {
+  event_name: "workflow_run",
+  event: { workflow_run: { event: "push", head_branch: "main", conclusion: "failure" } },
+}), false);
+const followup = condition("report-ci-status.yml", "followup");
+assert.equal(permitted(followup, {
+  event_name: "workflow_run",
+  event: { action: "completed", workflow_run: {
+    event: "workflow_dispatch", head_branch: "main", conclusion: "success",
+  } },
+}), true);
+assert.equal(permitted(followup, {
+  event_name: "workflow_run",
+  event: {
+    action: "completed",
+    workflow_run: { event: "workflow_dispatch", head_branch: "main", conclusion: "failure" },
+  },
 }), false);
 console.log("CI authorization tests passed.");

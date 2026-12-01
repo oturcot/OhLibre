@@ -2,7 +2,14 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { actionUpdates, updateActions, bootstrap, bootstrapFiles, marker } = require("./promote-dependencies.js");
+const {
+  actionUpdates, updateActions, pinPythonImage, bootstrap, bootstrapFiles, marker,
+} = require("./promote-dependencies.js");
+
+const source = path.resolve(__dirname, "../..");
+const trackedDigest = fs.readFileSync(path.join(source, ".github/python-image-digest"), "utf8").trim();
+assert.match(fs.readFileSync(path.join(source, "Dockerfile"), "utf8"),
+  new RegExp(`^FROM python:3\\.13-slim@${trackedDigest}$`, "m"));
 
 const diff = [
   "--- a/.github/workflows/test.yml",
@@ -19,7 +26,6 @@ assert.throws(() => actionUpdates("-      - uses: actions/checkout@v6\n+      - 
 assert.throws(() => actionUpdates("-      - uses: actions/checkout@v6\n+      - uses: other/action@v7"), /replace existing/);
 
 const root = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "ohlibre-promotion-test-"));
-const source = path.resolve(__dirname, "../..");
 const stable = path.join(root, "stable");
 fs.mkdirSync(stable);
 const compose = path.join(stable, "docker-compose.yml");
@@ -35,6 +41,13 @@ try {
   for (const file of bootstrapFiles) {
     assert.deepEqual(fs.readFileSync(path.join(stable, file)), fs.readFileSync(path.join(source, file)));
   }
+  const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  pinPythonImage(stable, digest);
+  assert.match(fs.readFileSync(path.join(stable, "Dockerfile"), "utf8"),
+    new RegExp(`^FROM python:3\\.13-slim@${digest}$`, "m"));
+  assert.doesNotThrow(() => pinPythonImage(stable, digest));
+  assert.throws(() => pinPythonImage(stable, "not-a-digest"), /Invalid Python image digest/);
+  fs.copyFileSync(path.join(source, "Dockerfile"), path.join(stable, "Dockerfile"));
   const extra = path.join(stable, ".github/workflows/stable-only.yml");
   fs.writeFileSync(extra, "steps:\n  - uses: actions/checkout@v5 # stable-only workflow\n  - uses: actions/checkout@v8\n  - uses: unrelated/action@v1\n");
   updateActions(stable, updates);

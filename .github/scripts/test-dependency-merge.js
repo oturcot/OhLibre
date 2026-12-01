@@ -8,6 +8,9 @@ const workflow = fs.readFileSync(path.join(__dirname, "../workflows/report-ci-st
 const match = workflow.match(/      - name: Merge tested dependencies\n[\s\S]*?          script: \|\n((?:            .*\n)+)/);
 assert.ok(match, "Missing dependency merge script");
 const script = match[1].replace(/^            /gm, "");
+const followupMatch = workflow.match(/      - name: Continue tested dependency releases\n[\s\S]*?          script: \|\n((?:            .*\n)+)/);
+assert.ok(followupMatch, "Missing dependency follow-up script");
+const followupScript = followupMatch[1].replace(/^            /gm, "");
 
 async function exercise(options = {}) {
   const calls = [];
@@ -41,6 +44,7 @@ async function exercise(options = {}) {
     actions: {
       listJobsForWorkflowRunAttempt: async () => ({ data: { jobs } }),
       listWorkflowRuns: async () => options.runs || [{ ...run, run_number: 1 }],
+      createWorkflowDispatch: async args => calls.push(["dispatch", args]),
     },
     issues: { createComment: async args => calls.push(["comment", args]) },
   };
@@ -52,8 +56,26 @@ async function exercise(options = {}) {
   return calls;
 }
 
+async function exerciseFollowup(pr) {
+  const calls = [];
+  const run = {
+    id: 18, head_sha: "merge", head_branch: pr.base.ref, event: "workflow_dispatch",
+  };
+  const github = {
+    rest: {
+      repos: { listPullRequestsAssociatedWithCommit: async () => [pr] },
+      actions: { createWorkflowDispatch: async args => calls.push(["dispatch", args]) },
+    },
+    paginate: async (method, args) => method(args),
+  };
+  await vm.runInNewContext(`(async () => {\n${followupScript}\n})()`, {
+    github, context: { repo: { owner: "owner", repo: "repo" }, payload: { workflow_run: run } },
+  });
+  return calls;
+}
+
 module.exports = (async () => {
-  assert.equal((await exercise())[0][0], "merge");
+  assert.deepEqual((await exercise()).map(c => c[0]), ["merge", "dispatch"]);
   assert.deepEqual((await exercise({ behind: 1 })).map(c => c[0]), ["comment"]);
   const promotion = {
     user: { login: "owner" },
@@ -65,6 +87,30 @@ module.exports = (async () => {
     { filename: ".github/scripts/publish-dockerhub.sh", status: "added" },
     { filename: "docker-compose.yml", status: "modified" },
   ] }))[0][0], "merge");
+  const imageUpdate = {
+    user: { login: "owner" },
+    head: { sha: "head", ref: "automation/update-python-image", repo: { full_name: "owner/repo" } },
+  };
+  assert.deepEqual((await exercise({ pr: imageUpdate, files: [
+    { filename: ".github/python-image-digest", status: "modified" },
+    { filename: "Dockerfile", status: "modified" },
+  ] })).map(c => c[0]), ["merge", "dispatch"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await exerciseFollowup({
+    number: 7, merged_at: "now", merge_commit_sha: "merge", user: { login: "dependabot[bot]" },
+    head: { ref: "dependabot/update", repo: { full_name: "owner/repo" } },
+    base: { ref: "main" }, labels: [],
+  }))), [["dispatch", {
+    owner: "owner", repo: "repo", workflow_id: "promote-dependencies.yml", ref: "main",
+    inputs: { pull_number: "7" },
+  }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await exerciseFollowup({
+    number: 8, merged_at: "now", merge_commit_sha: "merge", user: { login: "owner" },
+    head: { ref: "automation/promote-dependency-release", repo: { full_name: "owner/repo" } },
+    base: { ref: "stable" }, labels: [{ name: "dependencies" }],
+  }))), [["dispatch", {
+    owner: "owner", repo: "repo", workflow_id: "release.yml", ref: "stable",
+    inputs: { release_type: "patch" },
+  }]]);
   assert.equal((await exercise({ pr: promotion, files: [...bootstrapFiles, marker]
     .map(filename => ({ filename, status: "modified" })) }))[0][0], "merge");
   await assert.rejects(exercise({ pr: promotion, files: [
