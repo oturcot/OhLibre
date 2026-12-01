@@ -181,6 +181,8 @@ class DownloadTest(unittest.TestCase):
                     before = probe(path)
                     self.assertAlmostEqual(float(before["duration"]), 1, delta=0.1)
                     self.assertEqual(before["tags"]["date"], f"{day}T{schedule.tag_hour}")
+                    self.assertEqual(before["tags"]["description"], ep.summary)
+                    self.assertEqual(before["tags"]["comment"], ep.summary)
                     if schedule.parts == 2:
                         library = Library(root, show)
                         ep, = episodes(fixture(show, aired, [101, 102, 102]), show)
