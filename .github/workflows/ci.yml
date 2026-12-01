@@ -12,7 +12,9 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
+  pull-requests: read
 
 concurrency:
   group: >-
@@ -45,7 +47,7 @@ jobs:
     steps:
       - id: check
         env:
-          REF: ${{ github.event.review.commit_id || github.event.pull_request.head.sha || github.sha }}
+          REF: ${{ github.sha }}
         run: |
           echo "allowed=true" >> "$GITHUB_OUTPUT"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
@@ -55,13 +57,53 @@ jobs:
     uses: ./.github/workflows/test-ohdio.yml
     with:
       ref: ${{ needs.authorize.outputs.ref }}
-      test-images: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_review' && github.event_name != 'merge_group' }}
+      test-images: false
+  reuse:
+    needs: [authorize, ohdio]
+    if: needs.authorize.outputs.allowed == 'true' && github.event_name == 'push'
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      tree_sha: ${{ steps.find.outputs.tree_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-code
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        id: find
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+        with:
+          script: |
+            const { findImageArchiveRun } = require("./.workflow-code/.github/scripts/find-image-archive-run.js");
+            const match = await findImageArchiveRun({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              targetSha: process.env.TARGET_SHA,
+              mode: "merged-pr",
+              branch: process.env.TARGET_BRANCH
+            });
+            if (match) {
+              core.setOutput("run_id", match.runId);
+              core.setOutput("tree_sha", match.treeSha);
+            } else {
+              core.info("No successful PR image archives match this commit; building fresh images.");
+            }
   archives:
-    needs: ohdio
-    if: github.event_name != 'pull_request' && github.event_name != 'pull_request_review' && github.event_name != 'merge_group'
+    needs: [authorize, ohdio, reuse]
+    if: >-
+      always() && needs.authorize.outputs.allowed == 'true' &&
+      needs.ohdio.result == 'success' &&
+      (needs.reuse.result == 'success' || needs.reuse.result == 'skipped')
     uses: ./.github/workflows/package-ohdio.yml
     with:
-      ref: ${{ github.event.review.commit_id || github.event.pull_request.head.sha || github.sha }}
+      ref: ${{ needs.authorize.outputs.ref }}
+      reuse-run-id: ${{ needs.reuse.outputs.run_id }}
+      tree-sha: ${{ needs.reuse.outputs.tree_sha }}
   gate:
     name: Gated tests
     if: always() && needs.authorize.outputs.allowed == 'true'
@@ -70,12 +112,7 @@ jobs:
     env:
       TEST_RESULT: ${{ needs.ohdio.result }}
       ARCHIVE_RESULT: ${{ needs.archives.result }}
-      EVENT_NAME: ${{ github.event_name }}
     steps:
       - run: |
           test "$TEST_RESULT" = success
-          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == pull_request_review || "$EVENT_NAME" == merge_group ]]; then
-            test "$ARCHIVE_RESULT" = skipped
-          else
-            test "$ARCHIVE_RESULT" = success
-          fi
+          test "$ARCHIVE_RESULT" = success
