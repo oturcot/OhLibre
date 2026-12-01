@@ -4,6 +4,12 @@ on:
   pull_request:
     branches: [main]
     types: [closed]
+  workflow_dispatch:
+    inputs:
+      pull_number:
+        description: Merged dependency pull request number
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -15,25 +21,52 @@ concurrency:
   queue: max
 
 jobs:
+  resolve:
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      merge_sha: ${{ steps.pr.outputs.merge_sha }}
+      number: ${{ steps.pr.outputs.number }}
+    steps:
+      - uses: actions/github-script@v9
+        id: pr
+        env:
+          PULL_NUMBER: ${{ inputs.pull_number || '' }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            let pr = context.payload.pull_request;
+            if (!pr) {
+              const number = Number(process.env.PULL_NUMBER);
+              if (!Number.isInteger(number) || number < 1) throw new Error("Invalid pull request number.");
+              ({ data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number }));
+            }
+            const merged = pr.merged && pr.merge_commit_sha &&
+              (pr.base.ref === "main") &&
+              pr.head.repo?.full_name === `${owner}/${repo}` &&
+              (pr.user.login === "dependabot[bot]" ||
+               (pr.user.login === owner && pr.head.ref === "automation/update-python-image"));
+            if (!merged) throw new Error("The pull request is not a merged, trusted dependency PR.");
+            core.setOutput("merge_sha", pr.merge_commit_sha);
+            core.setOutput("number", pr.number);
   promote:
-    if: >-
-      github.event.pull_request.merged == true &&
-      (github.actor == github.repository_owner || github.actor == 'dependabot[bot]') &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.pull_request.user.login == 'dependabot[bot]' ||
-       github.event.pull_request.head.ref == 'automation/update-python-image')
+    needs: resolve
     runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/github-script@v9
         id: changes
+        env:
+          PULL_NUMBER: ${{ needs.resolve.outputs.number }}
         with:
           script: |
-            const pr = context.payload.pull_request;
+            const number = Number(process.env.PULL_NUMBER);
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: number
+            });
             const files = await github.paginate(github.rest.pulls.listFiles, {
               ...context.repo, pull_number: pr.number, per_page: 100
             });
             const allowed = name => pr.head.ref === "automation/update-python-image"
-              ? name === ".github/python-image-digest"
+              ? name === ".github/python-image-digest" || name === "Dockerfile"
               : name === "Dockerfile" || name.startsWith(".github/workflows/");
             if (!files.length || files.some(f => !allowed(f.filename) ||
               !["added", "modified", "removed"].includes(f.status)))
@@ -45,16 +78,21 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
           persist-credentials: true
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: ${{ needs.resolve.outputs.merge_sha }}
           path: source
           fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-code
           persist-credentials: false
       - name: Apply the tested dependency changes
         env:
           GH_TOKEN: ${{ github.token }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGE_SHA: ${{ needs.resolve.outputs.merge_sha }}
         run: |
           set -euo pipefail
           [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -69,10 +107,10 @@ jobs:
       - name: Prepare stable dependency changes
         uses: actions/github-script@v9
         env:
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          MERGE_SHA: ${{ needs.resolve.outputs.merge_sha }}
         with:
           script: |
-            require('./source/.github/scripts/promote-dependencies.js').promote({
+            require('./.workflow-code/.github/scripts/promote-dependencies.js').promote({
               source: 'source', stable: 'stable', sha: process.env.MERGE_SHA
             });
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1

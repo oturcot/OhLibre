@@ -25,13 +25,15 @@ jobs:
           ref: main
           persist-credentials: false
       - uses: dcarbone/install-jq-action@v4.0.1
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Record the current official image digest
         run: |
           set -euo pipefail
           digest="$(docker buildx imagetools inspect python:3.13-slim --format '{{json .Manifest.Digest}}' | jq -r .)"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf '%s\n' "$digest" > .github/python-image-digest
+          sed -i -E "s|^FROM python:3\.13-slim(@sha256:[0-9a-f]{64})?$|FROM python:3.13-slim@$digest|" Dockerfile
+          grep -Fx "FROM python:3.13-slim@$digest" Dockerfile
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1
         with:
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
@@ -40,5 +42,5 @@ jobs:
           base: main
           commit-message: "chore: update official Python image"
           title: "Update official Python image"
-          body: "Refresh the official Python image after CI verifies both architectures."
+          body: "Pin and verify the current official Python image digest on both architectures."
           labels: dependencies
