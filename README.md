@@ -37,3 +37,12 @@ docker logs -f ohlibre
 Crée le dossier hôte avant la commande. `latest` correspond à la dernière
 version stable; utilise `beta` pour la dernière version de `main`.
 Ne lance pas deux conteneurs sur la même bibliothèque.
+
+## Sécurité CI
+
+La CI construit et exécute les images des PR autorisées sur un runner
+auto-hébergé. Dans les paramètres GitHub Actions du dépôt, exige l'approbation
+explicite des workflows proposés par les contributeurs externes; approuve le
+commit courant de la PR, et non une version antérieure. Protège `main` et
+`stable` avec le statut requis `CI / gated tests` : le workflow ne peut pas
+protéger lui-même le runner contre une modification proposée par une PR.

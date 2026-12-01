@@ -20,6 +20,7 @@ on:
 permissions:
   actions: read
   contents: write
+  pull-requests: read
 
 concurrency:
   group: stable-release
@@ -27,6 +28,50 @@ concurrency:
   queue: max
 
 jobs:
+  find-archives:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable' &&
+       github.actor == github.repository_owner) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.pull_request.head.ref == 'main' ||
+        (github.event.pull_request.head.ref == 'automation/promote-dependency-release' &&
+         contains(github.event.pull_request.labels.*.name, 'dependencies'))))
+    runs-on: [self-hosted, Linux, X64]
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      tree_sha: ${{ steps.find.outputs.tree_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-code
+          persist-credentials: false
+      - uses: actions/github-script@v9
+        id: find
+        env:
+          TARGET_SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          TARGET_BRANCH: stable
+          MODE: ${{ github.event_name == 'pull_request' && 'pull-request' || 'commit' }}
+          PULL_NUMBER: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const { findImageArchiveRun } = require("./.workflow-code/.github/scripts/find-image-archive-run.js");
+            const match = await findImageArchiveRun({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              targetSha: process.env.TARGET_SHA,
+              mode: process.env.MODE,
+              branch: process.env.TARGET_BRANCH,
+              pullNumber: Number(process.env.PULL_NUMBER) || undefined
+            });
+            if (match) {
+              core.setOutput("run_id", match.runId);
+              core.setOutput("tree_sha", match.treeSha);
+            } else {
+              core.info("No matching successful CI image archives found; images will be built for release.");
+            }
   test:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable' &&
@@ -39,11 +84,15 @@ jobs:
     uses: ./.github/workflows/test-ohdio.yml
     with:
       ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+      test-images: false
   archives:
-    needs: test
+    needs: [find-archives, test]
+    if: needs.test.result == 'success' && needs.find-archives.result == 'success'
     uses: ./.github/workflows/package-ohdio.yml
     with:
       ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+      reuse-run-id: ${{ needs.find-archives.outputs.run_id }}
+      tree-sha: ${{ needs.find-archives.outputs.tree_sha }}
   version:
     needs: [test, archives]
     runs-on: [self-hosted, Linux, X64]
