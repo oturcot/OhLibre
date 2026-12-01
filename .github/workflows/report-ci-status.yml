@@ -18,9 +18,8 @@ concurrency:
 jobs:
   report:
     if: >-
-      (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review') &&
-      (github.event.workflow_run.actor.login == github.repository_owner ||
-       github.event.workflow_run.actor.login == 'dependabot[bot]')
+      github.event.workflow_run.event == 'pull_request' ||
+      github.event.workflow_run.event == 'pull_request_review'
     runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/github-script@v9
@@ -101,7 +100,7 @@ jobs:
                 .map(name => `.github/scripts/${name}`)
             ]);
             const allowed = name => pr.head.ref === "automation/update-python-image"
-              ? name === ".github/python-image-digest"
+              ? name === ".github/python-image-digest" || name === "Dockerfile"
               : name === "Dockerfile" || name === ".github/python-image-digest" ||
                 name.startsWith(".github/workflows/") ||
                 (pr.base.ref === "stable" && stableFiles.has(name));
@@ -149,3 +148,50 @@ jobs:
               owner, repo, pull_number: pr.number, merge_method: "squash", sha: run.head_sha
             });
             if (!result.data.merged) throw new Error("GitHub did not merge the dependency PR.");
+            await github.rest.actions.createWorkflowDispatch({
+              owner, repo, workflow_id: "ci.yml",
+              ref: pr.base.ref
+            });
+  followup:
+    if: >-
+      github.event.action == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'push' ||
+       github.event.workflow_run.event == 'workflow_dispatch') &&
+      (github.event.workflow_run.head_branch == 'main' ||
+       github.event.workflow_run.head_branch == 'stable')
+    runs-on: [self-hosted, Linux, X64]
+    steps:
+      - name: Continue tested dependency releases
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.RELEASE_BOT_TOKEN }}
+          script: |
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+              owner, repo, commit_sha: run.head_sha, per_page: 100
+            });
+            const pr = prs.find(candidate =>
+              candidate.merged_at && candidate.merge_commit_sha === run.head_sha &&
+              candidate.head.repo?.full_name === `${owner}/${repo}` &&
+              ((candidate.base.ref === "main" &&
+                (candidate.user.login === "dependabot[bot]" ||
+                 (candidate.user.login === owner &&
+                  candidate.head.ref === "automation/update-python-image"))) ||
+               (candidate.base.ref === "stable" &&
+                candidate.head.ref === "automation/promote-dependency-release" &&
+                candidate.user.login === owner &&
+                candidate.labels.some(label => label.name === "dependencies"))));
+            if (!pr) return;
+            if (pr.base.ref === "main") {
+              await github.rest.actions.createWorkflowDispatch({
+                owner, repo, workflow_id: "promote-dependencies.yml", ref: "main",
+                inputs: { pull_number: String(pr.number) }
+              });
+            } else {
+              await github.rest.actions.createWorkflowDispatch({
+                owner, repo, workflow_id: "release.yml", ref: "stable",
+                inputs: { release_type: "patch" }
+              });
+            }
