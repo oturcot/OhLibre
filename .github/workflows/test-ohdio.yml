@@ -37,6 +37,10 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: require('./.github/scripts/test-promote-dependencies.js')
+      - name: Test release notes
+        uses: actions/github-script@v9
+        with:
+          script: require('./.github/scripts/test-release-notes.js')
       - uses: dcarbone/install-jq-action@v4.0.1
       - run: |
           command -v ffmpeg
