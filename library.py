@@ -204,7 +204,8 @@ class Library:
         if Path(filename).name != filename or "\\" in filename:
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         source = self.output / filename
-        destination = self.output / episode_filename(entry["date"], episode.title)
+        destination = (source if not entry["complete"] or len(entry["media"]) > 1
+                       else self.output / episode_filename(entry["date"], episode.title))
         temp = source.with_name(f".{source.stem}.tmp")
         summary = episode.summary or entry.get("summary", "")
         same_file = destination == source

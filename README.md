@@ -32,6 +32,11 @@ pendant sept jours : toutes les 5 minutes durant la première heure, puis toutes
 les 15 minutes jusqu'à 6 heures, 30 minutes jusqu'à 24 heures, une heure jusqu'à
 48 heures et enfin toutes les 24 heures.
 
+Pour un épisode publié en plusieurs segments, le chemin du premier fichier
+reste inchangé lors des corrections de titre et de l'ajout des segments. Le
+titre et la description restent à jour dans les métadonnées audio, même si le
+nom du fichier conserve le titre initial.
+
 ## Avec Docker
 
 Remplace le chemin hôte par le chemin de ta bibliothèque :
