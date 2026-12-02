@@ -22,6 +22,14 @@ concurrency:
 
 jobs:
   resolve:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+       github.event.pull_request.base.ref == 'main' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.pull_request.user.login == 'dependabot[bot]' ||
+        (github.event.pull_request.user.login == github.repository_owner &&
+         github.event.pull_request.head.ref == 'automation/update-python-image')))
     runs-on: [self-hosted, Linux, X64]
     outputs:
       merge_sha: ${{ steps.pr.outputs.merge_sha }}
