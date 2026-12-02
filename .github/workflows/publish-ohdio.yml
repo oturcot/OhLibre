@@ -41,7 +41,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: dcarbone/install-jq-action@v4.0.1
       - name: Prepare the GitHub release
@@ -81,7 +82,8 @@ jobs:
             exit 1
           fi
           mkdir -p release-assets
-          bash .github/scripts/local-compose.sh docker-compose.yml > "$RUNNER_TEMP/local-compose.yml"
+          bash .github/scripts/release-compose-from-commit.sh "$TARGET_SHA" > "$RUNNER_TEMP/source-compose.yml"
+          bash .github/scripts/local-compose.sh "$RUNNER_TEMP/source-compose.yml" > "$RUNNER_TEMP/local-compose.yml"
           bash .github/scripts/registry-compose.sh "$RUNNER_TEMP/local-compose.yml" \
             "$DOCKERHUB_USERNAME" "$VERSION" > release-assets/docker-compose.yml
           (cd release-assets && sha256sum docker-compose.yml > SHA256SUMS)
