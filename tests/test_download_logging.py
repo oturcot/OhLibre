@@ -7,7 +7,7 @@ from threading import Event
 from unittest.mock import patch
 
 from downloader import TORONTO, run
-from library import fetch
+from library import Library, fetch
 from ohdio import Episode
 
 
@@ -94,17 +94,30 @@ class DownloadLoggingTest(unittest.TestCase):
                  patch("library.ffmpeg", side_effect=fake_ffmpeg), \
                  self.assertLogs(level="INFO") as logs:
                 self.assertTrue(fetch("101", path))
-            self.assertTrue(any("Téléchargement du média 101" in line for line in logs.output))
             self.assertTrue(any("Média 101 téléchargé" in line for line in logs.output))
             self.assertEqual(path.read_bytes(), b"audio")
 
-    def test_failed_download_is_not_logged_as_complete(self) -> None:
+    def test_download_identifies_episode_and_show(self) -> None:
+        now = datetime.now(TORONTO)
+        episode = Episode("1", "Titre de l'épisode", "", now, now, False,
+                          ("101", "102"), "Un balado public")
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "101.mp3"
+            library = Library(Path(directory), "987654")
+            with patch("library.fetch", return_value=False), self.assertLogs(level="INFO") as logs:
+                self.assertFalse(library.publish(episode, now.date().isoformat(), "12:00", 2))
+            self.assertTrue(any("Téléchargement du média 101" in line
+                                and "Un balado public" in line
+                                and "Titre de l'épisode" in line for line in logs.output))
+
+    def test_failed_download_is_not_logged_as_complete(self) -> None:
+        now = datetime.now(TORONTO)
+        episode = Episode("1", "Titre", "", now, now, False, ("101",), "Balado")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "987654")
             with patch("library.manifest", return_value="https://example.test/stream"), \
                  patch("library.ffmpeg", side_effect=subprocess.CalledProcessError(1, "ffmpeg")), \
                  self.assertLogs(level="INFO") as logs:
-                with self.assertRaises(subprocess.CalledProcessError):
-                    fetch("101", path)
+                self.assertFalse(library.publish(episode, now.date().isoformat(), "12:00", 1))
+            self.assertTrue(any("Titre" in line and "Téléchargement" in line for line in logs.output))
             self.assertFalse(any("téléchargé" in line for line in logs.output))
-            self.assertFalse(path.exists())
+            self.assertFalse((library.work / "101.mp3").exists())
