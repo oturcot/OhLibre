@@ -2,8 +2,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const {
-  actionUpdates, updateActions, pinPythonImage, bootstrap, bootstrapFiles, marker,
+  promote, actionUpdates, updateActions, pinPythonImage, bootstrap, bootstrapFiles, marker,
 } = require("./promote-dependencies.js");
 
 const source = path.resolve(__dirname, "../..");
@@ -71,5 +72,33 @@ try {
   fs.rmdirSync(path.join(stable, ".github"));
   fs.rmdirSync(stable);
   fs.rmdirSync(root);
+}
+const integration = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), "ohlibre-dependabot-test-"));
+try {
+  const sourceRepo = path.join(integration, "source");
+  const stableRepo = path.join(integration, "stable");
+  fs.mkdirSync(path.join(sourceRepo, ".github/workflows"), { recursive: true });
+  fs.mkdirSync(path.join(stableRepo, ".github/workflows"), { recursive: true });
+  const git = (...args) => execFileSync("git", ["-C", sourceRepo, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q");
+  const sourceWorkflow = path.join(sourceRepo, ".github/workflows/ci.yml");
+  const stableWorkflow = path.join(stableRepo, ".github/workflows/ci.yml");
+  fs.writeFileSync(sourceWorkflow, "steps:\n  - uses: actions/checkout@v6\n  - uses: docker/setup-qemu-action@v3\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "before");
+  fs.writeFileSync(sourceWorkflow, "steps:\n  - uses: actions/checkout@v7\n  - uses: docker/setup-qemu-action@v4\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "dependabot");
+  fs.writeFileSync(path.join(stableRepo, marker), "1\n");
+  fs.writeFileSync(stableWorkflow, "steps:\n  - uses: actions/checkout@v5\n  - uses: docker/setup-qemu-action@v3\n");
+  const sha = git("rev-parse", "HEAD");
+  promote({ source: sourceRepo, stable: stableRepo, sha });
+  assert.equal(fs.readFileSync(stableWorkflow, "utf8"),
+    "steps:\n  - uses: actions/checkout@v7\n  - uses: docker/setup-qemu-action@v4\n");
+  promote({ source: sourceRepo, stable: stableRepo, sha });
+  assert.equal(fs.readFileSync(stableWorkflow, "utf8"),
+    "steps:\n  - uses: actions/checkout@v7\n  - uses: docker/setup-qemu-action@v4\n");
+} finally {
+  fs.rmSync(integration, { recursive: true, force: true });
 }
 console.log("Dependency promotion tests passed.");
