@@ -168,8 +168,7 @@ class Library:
         summary = episode.summary or entry.get("summary", "")
         same_file = destination == source
         if not same_file and destination.exists() and source.samefile(destination):
-            names = {unicodedata.normalize("NFC", path.name) for path in self.output.iterdir()}
-            same_file = unicodedata.normalize("NFC", destination.name) not in names
+            same_file = True
         try:
             metadata = ["-metadata", f"title={episode.title}"]
             if summary:
