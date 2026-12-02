@@ -184,9 +184,23 @@ class Library:
                 logging.warning("Épisode %s : mise à jour des métadonnées impossible : %s",
                                 episode_id, error)
 
+    def verify_latest(self, episode: Episode) -> None:
+        entry = self.state["entries"].get(episode.id)
+        if entry is None:
+            return
+        self.set_show_title(episode.show_title)
+        filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
+        if Path(filename).name != filename or "\\" in filename:
+            raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
+        if not (self.output / filename).is_file():
+            raise FileNotFoundError(f"Épisode {episode.id} : fichier introuvable : {self.output / filename}")
+        if (episode.title != entry.get("title")
+                or (episode.summary and episode.summary != entry.get("summary", ""))):
+            self.update_metadata(episode, entry)
+
     def update_metadata(self, episode: Episode, entry: Entry) -> None:
         self.set_show_title(episode.show_title)
-        filename = entry["filename"]
+        filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
         if Path(filename).name != filename or "\\" in filename:
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         source = self.output / filename

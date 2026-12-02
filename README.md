@@ -24,6 +24,8 @@ Si un épisode complet indexé est introuvable, OhLibre signale l'erreur sans
 le retélécharger. Vérifie le montage de la bibliothèque ou restaure le fichier
 à son emplacement d'origine ; les vérifications reprendront lorsqu'il sera
 de nouveau accessible.
+À chaque consultation d'une émission, le dernier épisode disponible est aussi
+vérifié, quel que soit son âge : fichier, titre et description.
 
 Après la publication, OhLibre vérifie les changements de titre et de description
 pendant sept jours : toutes les 5 minutes durant la première heure, puis toutes
