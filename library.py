@@ -36,7 +36,6 @@ def fetch(media_id: str, path: Path) -> bool:
     if url is None:
         logging.info("Média %s pas encore accessible", media_id)
         return False
-    logging.info("Téléchargement du média %s", media_id)
     temp = path.with_suffix(".tmp")
     try:
         ffmpeg("-rw_timeout", "20000000", "-i", url, "-map", "0:a:0", "-map_metadata", "-1",
@@ -281,6 +280,8 @@ class Library:
             path = self.work / f"{mid}.mp3"
             if not path.is_file():
                 try:
+                    logging.info("Téléchargement du média %s — %s : %s",
+                                 mid, episode.show_title, episode.title)
                     if not fetch(mid, path):
                         break
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
