@@ -70,6 +70,17 @@ assert.equal(permitted(report, {
 const update = condition("python-image-updates.yml", "update");
 assert.equal(permitted(update, { event_name: "schedule" }), true);
 assert.equal(permitted(update, { event_name: "workflow_dispatch", actor: "contributor" }), false);
+const promote = condition("promote-dependencies.yml", "resolve");
+const mergedDependency = {
+  ...dependabot, merged: true, base: { ref: "main" },
+};
+assert.equal(permitted(promote, { event: { pull_request: mergedDependency } }), true);
+assert.equal(permitted(promote, {
+  event: { pull_request: { ...mergedDependency, merged: false } },
+}), false);
+assert.equal(permitted(promote, {
+  event: { pull_request: { ...mergedDependency, head: { ...dependabot.head, repo: { full_name: "fork/repo" } } } },
+}), false);
 const select = condition("publish-main-beta.yml", "select");
 assert.equal(permitted(select, { event_name: "schedule" }), true);
 assert.equal(permitted(select, { event_name: "workflow_dispatch", actor: "contributor" }), false);

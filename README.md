@@ -60,3 +60,7 @@ explicite des workflows proposés par les contributeurs externes; approuve le
 commit courant de la PR, et non une version antérieure. Protège `main` et
 `stable` avec le statut requis `CI / gated tests` : le workflow ne peut pas
 protéger lui-même le runner contre une modification proposée par une PR.
+
+Les mises à jour Dependabot fusionnées et testées sur `main` sont proposées
+automatiquement à `stable` par une PR distincte, qui doit aussi passer la CI
+avant sa fusion et la release.
