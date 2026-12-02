@@ -25,6 +25,11 @@ le retélécharger. Vérifie le montage de la bibliothèque ou restaure le fichi
 à son emplacement d'origine ; les vérifications reprendront lorsqu'il sera
 de nouveau accessible.
 
+Après la publication, OhLibre vérifie les changements de titre et de description
+pendant sept jours : toutes les 5 minutes durant la première heure, puis toutes
+les 15 minutes jusqu'à 6 heures, 30 minutes jusqu'à 24 heures, une heure jusqu'à
+48 heures et enfin toutes les 24 heures.
+
 ## Avec Docker
 
 Remplace le chemin hôte par le chemin de ta bibliothèque :
