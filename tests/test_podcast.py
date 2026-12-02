@@ -153,6 +153,40 @@ class DownloadTest(unittest.TestCase):
             self.assertAlmostEqual(float(probe(output)["duration"]), 1, delta=0.1)
             self.assertEqual(library.state["entries"][ep.id]["media"], ["101"])
 
+    def test_partial_episode_keeps_path_when_title_changes_and_segments_arrive(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("3858", aired, [101]), "3858")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "3858")
+
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+
+            with patch("library.fetch", side_effect=fake_fetch):
+                self.assertFalse(library.publish(episode, "2026-11-16", "13:00", 2))
+                output, = library.output.glob("*.mp3")
+                due = datetime.fromisoformat(library.state["entries"][episode.id]["title_next"])
+                updated = replace(episode, title="Titre corrigé", summary="Résumé corrigé")
+                library.refresh_titles([updated], due)
+                self.assertEqual(list(library.output.glob("*.mp3")), [output])
+                self.assertEqual(probe(output)["tags"]["title"], updated.title)
+                complete = replace(updated, media=("101", "102"))
+                self.assertTrue(library.publish(complete, "2026-11-16", "13:00", 2))
+
+            library = Library(root, "3858")
+            library.set_show_title(episode.show_title)
+            self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertAlmostEqual(float(probe(output)["duration"]), 2, delta=0.15)
+            final = replace(complete, title="Titre définitif")
+            library.refresh_titles([final], due + timedelta(minutes=15))
+            self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertEqual(probe(output)["tags"]["title"], final.title)
+            self.assertEqual(probe(output)["tags"]["description"], final.summary)
+
     def test_six_shows_publish_once_and_replace_partial(self) -> None:
         for show, schedule in SCHEDULES.items():
             with self.subTest(show=show), tempfile.TemporaryDirectory() as directory:
