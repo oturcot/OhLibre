@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import unicodedata
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,32 @@ def audio(media_id: str, path: Path) -> bool:
 
 
 class TitleRefreshTest(unittest.TestCase):
+    def test_latest_old_episode_is_checked_after_refresh_deadline(self) -> None:
+        aired = datetime(2020, 1, 1, tzinfo=TORONTO)
+        episode, = episodes(fixture("302", aired, [101]), "302")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "302")
+            with patch("library.fetch", side_effect=audio):
+                library.publish(episode, "2020-01-01", "05:30", 1)
+            entry = library.state["entries"][episode.id]
+            entry.pop("title_next")
+            entry["title_until"] = (aired + timedelta(hours=6)).isoformat()
+            library.save()
+            updated = replace(episode, title="Titre corrigé", summary="Résumé corrigé")
+            replay = replace(updated, id="306", aired=aired + timedelta(days=1), replay=True)
+            with patch("downloader.discover", return_value=[replay, updated]), \
+                 patch("library.fetch") as fetch:
+                run("302", root, Event(), True)
+                fetch.assert_not_called()
+                output, = library.output.glob("*.mp3")
+                self.assertEqual(probe(output)["tags"]["title"], updated.title)
+                self.assertEqual(probe(output)["tags"]["description"], updated.summary)
+                output.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    run("302", root, Event(), True)
+                fetch.assert_not_called()
+
     def test_description_added_after_publication_updates_id3_without_downloading(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")
@@ -98,9 +125,9 @@ class TitleRefreshTest(unittest.TestCase):
             self.assertEqual(entry["filename"], original.name)
             with self.assertLogs(level="WARNING"):
                 library.refresh_titles([], due + timedelta(minutes=15))
-            self.assertEqual(datetime.fromisoformat(entry["title_next"]), due + timedelta(minutes=30))
+            self.assertEqual(datetime.fromisoformat(entry["title_next"]), due + timedelta(minutes=20))
             collision.unlink()
-            library.refresh_titles([replace(episode, title="Nouveau")], due + timedelta(minutes=30))
+            library.refresh_titles([replace(episode, title="Nouveau")], due + timedelta(minutes=20))
             self.assertEqual(probe(collision)["tags"]["title"], "Nouveau")
 
     def test_title_changes_with_same_sanitized_filename_update_metadata(self) -> None:
@@ -115,6 +142,33 @@ class TitleRefreshTest(unittest.TestCase):
             changed = replace(episode, title="Épisode complet / test")
             library.refresh_titles([changed], due)
             self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertEqual(probe(output)["tags"]["title"], changed.title)
+
+    def test_title_refresh_handles_canonically_equivalent_filenames(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("302", aired, [101]), "302")
+        episode = replace(episode, title=unicodedata.normalize("NFD", "Café provisoire"))
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "302")
+            with patch("library.fetch", side_effect=audio):
+                library.publish(episode, "2026-11-16", "05:30", 1)
+
+            old, = library.output.glob("*.mp3")
+            decomposed_name = unicodedata.normalize("NFD", old.name)
+            decomposed_path = old.with_name(decomposed_name)
+            if old != decomposed_path:
+                old.replace(decomposed_path)
+            entry = library.state["entries"][episode.id]
+            entry["filename"] = decomposed_name
+            library.save()
+            due = datetime.fromisoformat(entry["title_next"])
+            changed = replace(episode, title=unicodedata.normalize("NFC", episode.title))
+
+            library.refresh_titles([changed], due)
+
+            output, = library.output.glob("*.mp3")
+            self.assertEqual(unicodedata.normalize("NFC", output.name),
+                             "2026-11-16_Café provisoire.mp3")
             self.assertEqual(probe(output)["tags"]["title"], changed.title)
 
     def test_case_only_rename_on_case_insensitive_filesystem(self) -> None:
@@ -151,7 +205,7 @@ class TitleRefreshTest(unittest.TestCase):
             entry = library.state["entries"][episode.id]
             self.assertEqual((entry["title_next"], entry["title_until"]), (due, until))
 
-    def test_refresh_schedule_survives_midnight_and_stops_after_six_hours(self) -> None:
+    def test_refresh_schedule_survives_midnight_and_stops_after_seven_days(self) -> None:
         start = datetime(2026, 11, 16, 23, 50, tzinfo=TORONTO)
         episode, = episodes(fixture("302", start, [101]), "302")
 
@@ -167,7 +221,7 @@ class TitleRefreshTest(unittest.TestCase):
                 assert timeout is not None
                 Clock.current = (Clock.current.astimezone(timezone.utc) +
                                  timedelta(seconds=timeout)).astimezone(TORONTO)
-                if Clock.current >= start + timedelta(hours=6, minutes=1):
+                if Clock.current >= start + timedelta(days=7, minutes=1):
                     self.set()
                 return self.is_set()
 
@@ -179,13 +233,31 @@ class TitleRefreshTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, \
              patch("downloader.datetime", Clock), patch("library.datetime", Clock), \
+             patch("downloader.SCHEDULES", {}), \
              patch("downloader.discover", side_effect=discover), patch("library.fetch", side_effect=audio):
             run("302", Path(directory), SimulatedStop(), False)
-            for n in range(1, 25):
-                self.assertIn(start + timedelta(minutes=15 * n), checks)
-            self.assertFalse(any(value > start + timedelta(hours=6) for value in checks))
+            for offset in (5, 10, 55, 60, 75, 360, 390, 1440, 1500, 2880, 4320, 10080):
+                self.assertIn(start + timedelta(minutes=offset), checks)
+            self.assertFalse(any(value > start + timedelta(days=7) for value in checks))
             output, = (Path(directory) / "Émission 302").glob("*.mp3")
             self.assertEqual(probe(output)["tags"]["title"], "Titre final")
+
+    def test_legacy_deadline_is_extended_and_expired_check_resumes(self) -> None:
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "302")
+            start = now - timedelta(days=1)
+            library.state["entries"]["101"] = {
+                "date": "2026-11-16", "media": ["101"], "complete": True,
+                "title_until": (start + timedelta(hours=6)).isoformat(),
+            }
+            library.save()
+            library = Library(Path(directory), "302")
+            entry = library.state["entries"]["101"]
+            self.assertEqual(datetime.fromisoformat(entry["title_started"]), start)
+            self.assertEqual(datetime.fromisoformat(entry["title_until"]), start + timedelta(days=7))
+            self.assertIsNotNone(library.next_title_check(datetime.now(timezone.utc)))
+            self.assertIn("title_next", Library(Path(directory), "302").state["entries"]["101"])
 
 
 if __name__ == "__main__":

@@ -114,7 +114,16 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
                         schedule.tag_hour, schedule.parts,
                     )
                 else:
+                    episode = None
                     complete = sync_balado(items, library, now)
+                originals = [ep for ep in items if not ep.replay and ep.aired <= now
+                             and (schedule is None or schedule.accepts(ep))]
+                latest = max(originals, key=lambda ep: ep.aired, default=None)
+                if latest:
+                    if schedule and (episode is None or latest.id != episode.id):
+                        day = latest.aired.astimezone(TORONTO).date().isoformat()
+                        library.publish(latest, day, schedule.tag_hour, schedule.parts)
+                    library.verify_latest(latest)
             except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
                 if once:
                     raise
