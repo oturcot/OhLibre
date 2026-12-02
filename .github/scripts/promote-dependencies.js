@@ -8,7 +8,8 @@ const workflows = [
 ];
 const scripts = [
   "image-archives.sh", "local-compose.sh", "registry-compose.sh", "release-version.sh",
-  "publish-dockerhub.sh", "release-compose-from-commit.sh", "stamp-image-version.sh", "test-ci-authorization.js",
+  "publish-dockerhub.sh", "release-compose-from-commit.sh", "test-release-source.py",
+  "stamp-image-version.sh", "test-ci-authorization.js",
   "test-dependency-merge.js", "test-image-archives.sh", "test-publish-dockerhub.sh",
   "test-release-version.sh", "promote-dependencies.js", "test-promote-dependencies.js",
 ];

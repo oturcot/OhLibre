@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/release-compose-from-commit.sh"
+SCRIPT = Path(__file__).resolve().with_name("release-compose-from-commit.sh")
 
 
 class ReleaseSourceTest(unittest.TestCase):
