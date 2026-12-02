@@ -25,6 +25,11 @@ le retélécharger. Vérifie le montage de la bibliothèque ou restaure le fichi
 à son emplacement d'origine ; les vérifications reprendront lorsqu'il sera
 de nouveau accessible.
 
+Pour un épisode publié en plusieurs segments, le chemin du premier fichier
+reste inchangé lors des corrections de titre et de l'ajout des segments. Le
+titre et la description restent à jour dans les métadonnées audio, même si le
+nom du fichier conserve le titre initial.
+
 ## Avec Docker
 
 Remplace le chemin hôte par le chemin de ta bibliothèque :

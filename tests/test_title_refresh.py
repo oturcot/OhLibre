@@ -179,6 +179,33 @@ class TitleRefreshTest(unittest.TestCase):
             entry = library.state["entries"][episode.id]
             self.assertEqual((entry["title_next"], entry["title_until"]), (due, until))
 
+    def test_partial_episode_keeps_path_when_title_changes_and_segments_arrive(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("3858", aired, [101]), "3858")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "3858")
+            with patch("library.fetch", side_effect=audio):
+                self.assertFalse(library.publish(episode, "2026-11-16", "13:00", 2))
+                output, = library.output.glob("*.mp3")
+                due = datetime.fromisoformat(library.state["entries"][episode.id]["title_next"])
+                updated = replace(episode, title="Titre corrigé", summary="Résumé corrigé")
+                library.refresh_titles([updated], due)
+                self.assertEqual(list(library.output.glob("*.mp3")), [output])
+                self.assertEqual(probe(output)["tags"]["title"], updated.title)
+                complete = replace(updated, media=("101", "102"))
+                self.assertTrue(library.publish(complete, "2026-11-16", "13:00", 2))
+
+            library = Library(root, "3858")
+            library.set_show_title(episode.show_title)
+            self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertAlmostEqual(float(probe(output)["duration"]), 2, delta=0.15)
+            final = replace(complete, title="Titre définitif")
+            library.refresh_titles([final], due + timedelta(minutes=15))
+            self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertEqual(probe(output)["tags"]["title"], final.title)
+            self.assertEqual(probe(output)["tags"]["description"], final.summary)
+
     def test_refresh_schedule_survives_midnight_and_stops_after_six_hours(self) -> None:
         start = datetime(2026, 11, 16, 23, 50, tzinfo=TORONTO)
         episode, = episodes(fixture("302", start, [101]), "302")
