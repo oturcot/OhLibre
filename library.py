@@ -17,6 +17,7 @@ class Entry(TypedDict):
     filename: NotRequired[str]
     title: NotRequired[str]
     summary: NotRequired[str]
+    title_started: NotRequired[str]
     title_next: NotRequired[str]
     title_until: NotRequired[str]
 
@@ -36,7 +37,6 @@ def fetch(media_id: str, path: Path) -> bool:
     if url is None:
         logging.info("Média %s pas encore accessible", media_id)
         return False
-    logging.info("Téléchargement du média %s", media_id)
     temp = path.with_suffix(".tmp")
     try:
         ffmpeg("-rw_timeout", "20000000", "-i", url, "-map", "0:a:0", "-map_metadata", "-1",
@@ -88,6 +88,20 @@ class Library:
         self.index = self.work / "index.json"
         self.state: State = (json.loads(self.index.read_text(encoding="utf-8"))
                              if self.index.exists() else {"floor": "", "entries": {}})
+        now = datetime.now(timezone.utc)
+        migrated = False
+        for entry in self.state["entries"].values():
+            if "title_until" not in entry or "title_started" in entry:
+                continue
+            start = datetime.fromisoformat(entry["title_until"]) - timedelta(hours=6)
+            until = start + timedelta(days=7)
+            entry["title_started"] = start.isoformat()
+            entry["title_until"] = until.isoformat()
+            if now <= until and "title_next" not in entry:
+                entry["title_next"] = now.isoformat()
+            migrated = True
+        if migrated:
+            self.save()
 
     def set_show_title(self, title: str) -> None:
         name = unicodedata.normalize("NFC", re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title)).strip(" .")
@@ -113,8 +127,9 @@ class Library:
             entry = {"date": date, "media": media, "complete": complete,
                      "filename": filename, "title": episode.title,
                      "summary": episode.summary if summary is None else summary,
-                     "title_next": (now + timedelta(minutes=15)).isoformat(),
-                     "title_until": (now + timedelta(hours=6)).isoformat()}
+                     "title_started": now.isoformat(),
+                     "title_next": (now + timedelta(minutes=5)).isoformat(),
+                     "title_until": (now + timedelta(days=7)).isoformat()}
         else:
             entry.update(date=date, media=media, complete=complete, filename=filename)
             if summary is not None:
@@ -138,7 +153,19 @@ class Library:
             until = datetime.fromisoformat(entry["title_until"])
             if now > until or now < due:
                 continue
-            entry["title_next"] = min(now + timedelta(minutes=15), until).isoformat()
+            start = datetime.fromisoformat(entry["title_started"])
+            elapsed = now.astimezone(timezone.utc) - start.astimezone(timezone.utc)
+            if elapsed < timedelta(hours=1):
+                interval = timedelta(minutes=5)
+            elif elapsed < timedelta(hours=6):
+                interval = timedelta(minutes=15)
+            elif elapsed < timedelta(days=1):
+                interval = timedelta(minutes=30)
+            elif elapsed < timedelta(days=2):
+                interval = timedelta(hours=1)
+            else:
+                interval = timedelta(days=1)
+            entry["title_next"] = min(now.astimezone(timezone.utc) + interval, until).isoformat()
             if now >= until:
                 del entry["title_next"]
             self.save()
@@ -157,9 +184,23 @@ class Library:
                 logging.warning("Épisode %s : mise à jour des métadonnées impossible : %s",
                                 episode_id, error)
 
+    def verify_latest(self, episode: Episode) -> None:
+        entry = self.state["entries"].get(episode.id)
+        if entry is None:
+            return
+        self.set_show_title(episode.show_title)
+        filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
+        if Path(filename).name != filename or "\\" in filename:
+            raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
+        if not (self.output / filename).is_file():
+            raise FileNotFoundError(f"Épisode {episode.id} : fichier introuvable : {self.output / filename}")
+        if (episode.title != entry.get("title")
+                or (episode.summary and episode.summary != entry.get("summary", ""))):
+            self.update_metadata(episode, entry)
+
     def update_metadata(self, episode: Episode, entry: Entry) -> None:
         self.set_show_title(episode.show_title)
-        filename = entry["filename"]
+        filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
         if Path(filename).name != filename or "\\" in filename:
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         source = self.output / filename
@@ -281,6 +322,8 @@ class Library:
             path = self.work / f"{mid}.mp3"
             if not path.is_file():
                 try:
+                    logging.info("Téléchargement du média %s — %s : %s",
+                                 mid, episode.show_title, episode.title)
                     if not fetch(mid, path):
                         break
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
