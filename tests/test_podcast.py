@@ -88,6 +88,42 @@ class DownloadTest(unittest.TestCase):
                 fetch.assert_not_called()
             self.assertEqual(list(library.output.glob("*.mp3")), [output])
 
+    def test_missing_completed_episode_is_not_downloaded_again(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("3855", aired, [101]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "3855")
+            library.set_show_title(episode.show_title)
+            filename = episode_filename("2026-11-16", episode.title)
+            library.record(episode, "2026-11-16", ["101"], True, filename)
+            with patch("library.fetch", return_value=False) as fetch:
+                with self.assertRaises(FileNotFoundError):
+                    library.publish(episode, "2026-11-16", "20:30", 1)
+                fetch.assert_not_called()
+                self.assertFalse((library.output / filename).exists())
+                library = Library(root, "3855")
+                with self.assertRaises(FileNotFoundError):
+                    library.publish(episode, "2026-11-16", "20:30", 1)
+                fetch.assert_not_called()
+                output = library.output / filename
+                output.write_bytes(b"restored audio")
+                self.assertTrue(library.publish(episode, "2026-11-16", "20:30", 1))
+                fetch.assert_not_called()
+                self.assertEqual(output.read_bytes(), b"restored audio")
+
+    def test_missing_legacy_completed_episode_is_not_downloaded_again(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("3855", aired, [101]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.state["entries"][episode.id] = {
+                "date": "2026-11-16", "media": ["101"], "complete": True,
+            }
+            with patch("library.fetch", return_value=False) as fetch, self.assertRaises(FileNotFoundError):
+                library.publish(episode, "2026-11-16", "20:30", 1)
+            fetch.assert_not_called()
+
     def test_first_segment_is_published_before_fetching_the_second(self) -> None:
         show = "3858"
         schedule = SCHEDULES[show]
@@ -145,6 +181,8 @@ class DownloadTest(unittest.TestCase):
                     before = probe(path)
                     self.assertAlmostEqual(float(before["duration"]), 1, delta=0.1)
                     self.assertEqual(before["tags"]["date"], f"{day}T{schedule.tag_hour}")
+                    self.assertEqual(before["tags"]["description"], ep.summary)
+                    self.assertEqual(before["tags"]["comment"], ep.summary)
                     if schedule.parts == 2:
                         library = Library(root, show)
                         ep, = episodes(fixture(show, aired, [101, 102, 102]), show)

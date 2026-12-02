@@ -20,6 +20,30 @@ def audio(media_id: str, path: Path) -> bool:
 
 
 class TitleRefreshTest(unittest.TestCase):
+    def test_description_added_after_publication_updates_id3_without_downloading(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("302", aired, [101]), "302")
+        episode_without_summary = replace(episode, summary="")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "302")
+            with patch("library.fetch", side_effect=audio):
+                library.publish(episode_without_summary, "2026-11-16", "05:30", 1)
+
+            entry = library.state["entries"][episode.id]
+            due = datetime.fromisoformat(entry["title_next"])
+            output, = library.output.glob("*.mp3")
+            self.assertNotIn("description", probe(output)["tags"])
+            updated = replace(episode, summary="Résumé ajouté après la publication")
+
+            with patch("library.fetch") as fetch:
+                library.refresh_titles([updated], due)
+                fetch.assert_not_called()
+
+            self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertEqual(probe(output)["tags"]["description"], updated.summary)
+            self.assertEqual(probe(output)["tags"]["comment"], updated.summary)
+            self.assertEqual(library.state["entries"][episode.id]["summary"], updated.summary)
+
     def test_title_and_metadata_update_without_downloading_again(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")

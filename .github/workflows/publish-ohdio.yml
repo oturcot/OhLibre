@@ -34,6 +34,7 @@ jobs:
       contents: write
     outputs:
       version: ${{ steps.publish.outputs.version }}
+      release_id: ${{ steps.publish.outputs.release_id }}
     concurrency:
       group: ohdio-release-${{ inputs.version || github.run_id }}
       cancel-in-progress: false
@@ -54,11 +55,11 @@ jobs:
           set -euo pipefail
           [[ "$DOCKERHUB_USERNAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          flags=()
           base="$VERSION"
+          prerelease=false
           if [[ "$base" == *-beta.* ]]; then
             base="${base%-beta.*}"
-            flags+=(--prerelease)
+            prerelease=true
           fi
           if [[ ! "$base" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             printf 'Invalid release version: %s\n' "$base" >&2
@@ -75,7 +76,6 @@ jobs:
               printf 'Tag %s already points at %s, expected %s\n' "$tag" "$commit" "$TARGET_SHA" >&2
               exit 1
             fi
-            flags+=(--verify-tag)
           else
             echo "Expected a reserved tag for $tag." >&2
             exit 1
@@ -86,10 +86,12 @@ jobs:
             "$DOCKERHUB_USERNAME" "$VERSION" > release-assets/docker-compose.yml
           (cd release-assets && sha256sum docker-compose.yml > SHA256SUMS)
           if release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>"$RUNNER_TEMP/release-error")"; then
+            release_id="$(jq -r '.id' <<< "$release")"
             release_draft="$(jq -r '.draft' <<< "$release")"
             if [[ "$release_draft" == true ]]; then
               gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
               echo "Reconciled the draft release assets for $tag."
+              echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "Release $tag is already published; validating its assets."
@@ -105,17 +107,24 @@ jobs:
               exit 1
             fi
             echo "Release $tag contains all expected assets; no files were replaced."
+            echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
             exit 0
           elif ! grep -Fq '(HTTP 404)' "$RUNNER_TEMP/release-error"; then
             cat "$RUNNER_TEMP/release-error" >&2
             exit 1
           fi
-          gh release create "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" \
-            --target "$TARGET_SHA" --title "$tag" --generate-notes --draft "${flags[@]}"
+          release_id="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+            -f "tag_name=$tag" -f "target_commitish=$TARGET_SHA" -f "name=$tag" \
+            -F draft=true -F "prerelease=$prerelease" -F generate_release_notes=true --jq .id)"
+          gh release upload "$tag" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
   dockerhub:
     needs: release
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 20
+    outputs:
+      amd64: ${{ steps.versions.outputs.amd64 }}
+      arm64: ${{ steps.versions.outputs.arm64 }}
     permissions:
       actions: read
       contents: read
@@ -134,6 +143,7 @@ jobs:
           path: .workflow-code
           persist-credentials: false
       - uses: dcarbone/install-jq-action@v4.0.1
+      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - name: Validate the archive source
         env:
@@ -157,6 +167,7 @@ jobs:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
       - name: Record the release version in the tested images
+        id: versions
         env:
           VERSION: ${{ needs.release.outputs.version }}
         run: |
@@ -164,6 +175,10 @@ jobs:
           for arch in amd64 arm64; do
             archive="release-assets/ohlibre-linux-$arch.tar.gz"
             docker image load --platform "linux/$arch" -i "$archive"
+            metadata="$(docker run --rm --platform "linux/$arch" --entrypoint python ohlibre:local \
+              -c 'import json, sys; from pathlib import Path; print(json.dumps({"debian": Path("/etc/debian_version").read_text().strip(), "python": sys.version.split()[0]}))')"
+            jq -e '(.debian | test("^[0-9]+(\\.[0-9]+)*$")) and (.python | test("^[0-9]+(\\.[0-9]+)*$"))' <<< "$metadata" > /dev/null
+            echo "$arch=$(jq -c . <<< "$metadata")" >> "$GITHUB_OUTPUT"
             bash .github/scripts/stamp-image-version.sh "$VERSION" "$arch"
             docker image save ohlibre:local | gzip -c > "$archive.tmp"
             mv "$archive.tmp" "$archive"
@@ -202,13 +217,40 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-code
+          persist-credentials: false
       - name: Publish the release after Docker Hub succeeds
+        uses: actions/github-script@v9
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release.outputs.version }}
-        run: |
-          set -euo pipefail
-          release_draft="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
-          if [[ "$release_draft" == true ]]; then
-            gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
-          fi
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          AMD64: ${{ needs.dockerhub.outputs.amd64 }}
+          ARM64: ${{ needs.dockerhub.outputs.arm64 }}
+        with:
+          script: |
+            const { releaseNotes } = require("./.workflow-code/.github/scripts/release-notes.js");
+            const releaseId = Number(process.env.RELEASE_ID);
+            if (!Number.isSafeInteger(releaseId) || releaseId < 1) {
+              throw new Error("Missing GitHub release ID.");
+            }
+            const { data: release } = await github.rest.repos.getRelease({
+              ...context.repo, release_id: releaseId
+            });
+            if (!release.draft) {
+              core.info("Release already published; leaving its notes unchanged.");
+              return;
+            }
+            const body = releaseNotes({
+              body: release.body,
+              version: process.env.VERSION,
+              imageOwner: process.env.DOCKERHUB_USERNAME,
+              amd64: JSON.parse(process.env.AMD64),
+              arm64: JSON.parse(process.env.ARM64)
+            });
+            await github.rest.repos.updateRelease({
+              ...context.repo, release_id: release.id, body, draft: false
+            });

@@ -29,6 +29,10 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: require('./.github/scripts/test-ci-authorization.js')
+      - name: Test CI status reporting
+        uses: actions/github-script@v9
+        with:
+          script: await require('./.github/scripts/test-ci-status.js').main()
       - name: Test dependency merge
         uses: actions/github-script@v9
         with:
@@ -37,6 +41,10 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: require('./.github/scripts/test-promote-dependencies.js')
+      - name: Test release notes
+        uses: actions/github-script@v9
+        with:
+          script: require('./.github/scripts/test-release-notes.js')
       - uses: dcarbone/install-jq-action@v4.0.1
       - run: |
           command -v ffmpeg
@@ -46,6 +54,10 @@ jobs:
           bash .github/scripts/test-image-archives.sh
           docker compose config -q
           OHDIO_LIVE_TEST=1 python -m unittest discover -s tests -v
+      - name: Test image archive run selection
+        uses: actions/github-script@v9
+        with:
+          script: await require('./.github/scripts/test-find-image-archive-run.js').main()
   image:
     if: inputs.test-images
     needs: test

@@ -20,6 +20,10 @@ ce nom peut être inconnu jusqu'à la première récupération d'épisodes.
 
 Le dossier par défaut est `./podcasts`. Conserve son sous-dossier caché
 `.ohdio` : il permet la déduplication et la reprise.
+Si un épisode complet indexé est introuvable, OhLibre signale l'erreur sans
+le retélécharger. Vérifie le montage de la bibliothèque ou restaure le fichier
+à son emplacement d'origine ; les vérifications reprendront lorsqu'il sera
+de nouveau accessible.
 
 ## Avec Docker
 
@@ -37,3 +41,15 @@ docker logs -f ohlibre
 Crée le dossier hôte avant la commande. `latest` correspond à la dernière
 version stable; utilise `beta` pour la dernière version de `main`.
 Ne lance pas deux conteneurs sur la même bibliothèque.
+
+Les notes de chaque release indiquent l'image Docker, les versions de Debian
+et de Python relevées dans les images testées, ainsi que les changements.
+
+## Sécurité CI
+
+La CI construit et exécute les images des PR autorisées sur un runner
+auto-hébergé. Dans les paramètres GitHub Actions du dépôt, exige l'approbation
+explicite des workflows proposés par les contributeurs externes; approuve le
+commit courant de la PR, et non une version antérieure. Protège `main` et
+`stable` avec le statut requis `CI / gated tests` : le workflow ne peut pas
+protéger lui-même le runner contre une modification proposée par une PR.

@@ -6,8 +6,15 @@ on:
       ref:
         type: string
         default: ''
+      reuse-run-id:
+        type: string
+        default: ''
+      tree-sha:
+        type: string
+        default: ''
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -24,6 +31,16 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
+      - id: tree
+        env:
+          EXPECTED_TREE_SHA: ${{ inputs.tree-sha }}
+        run: |
+          tree_sha="$(git rev-parse 'HEAD^{tree}')"
+          if [[ -n "$EXPECTED_TREE_SHA" && "$tree_sha" != "$EXPECTED_TREE_SHA" ]]; then
+            echo "Requested archive tree does not match the checked-out source." >&2
+            exit 1
+          fi
+          echo "sha=$tree_sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -33,7 +50,17 @@ jobs:
       - uses: docker/setup-qemu-action@v4
         if: matrix.arch == 'arm64'
       - uses: docker/setup-buildx-action@v4
+        if: inputs.reuse-run-id == ''
+      - name: Download previously tested image archive
+        if: inputs.reuse-run-id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ohdio-linux-${{ matrix.arch }}-${{ steps.tree.outputs.sha }}
+          path: release-assets
+          run-id: ${{ inputs.reuse-run-id }}
+          github-token: ${{ github.token }}
       - name: Build and verify the image archive
+        if: inputs.reuse-run-id == ''
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -43,10 +70,27 @@ jobs:
           archive="ohlibre-linux-$ARCH.tar.gz"
           docker image save ohlibre:local | gzip -c > "$archive"
           docker image rm ohlibre:local
-          docker image load -i "$archive"
+          mkdir -p release-assets
+          mv "$archive" release-assets/
+      - name: Verify the tested image archive
+        env:
+          ARCH: ${{ matrix.arch }}
+          REUSE_RUN_ID: ${{ inputs.reuse-run-id }}
+        run: |
+          set -euo pipefail
+          archive="release-assets/ohlibre-linux-$ARCH.tar.gz"
+          if [[ -n "$REUSE_RUN_ID" ]]; then
+            (cd release-assets && sha256sum --check "$(basename "$archive").sha256")
+          else
+            (cd release-assets && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
+          fi
+          docker image load --platform "linux/$ARCH" -i "$archive"
+          [[ "$(docker image inspect ohlibre:local --format '{{.Os}}/{{.Architecture}}')" == "linux/$ARCH" ]]
           docker run --rm -e OHDIO_LIVE_TEST=1 \
             -v "$PWD/tests:/app/tests:ro" --entrypoint python \
             ohlibre:local -m unittest discover -s tests -v
+          docker run --rm --entrypoint python ohlibre:local -c \
+            'from datetime import datetime, timezone; winter = datetime(2026, 1, 1, 12, tzinfo=timezone.utc).astimezone(); summer = datetime(2026, 7, 1, 12, tzinfo=timezone.utc).astimezone(); assert (winter.hour, summer.hour) == (7, 8), (winter, summer)'
           bash .github/scripts/local-compose.sh docker-compose.yml > release-compose.yml
           docker compose -f release-compose.yml config -q
           docker compose -f release-compose.yml run --rm --no-deps ohdio --help
@@ -55,7 +99,21 @@ jobs:
             --arg image "${GITHUB_REPOSITORY_OWNER,,}/ohlibre:latest" \
             '.services.ohdio | .image == $image and .pull_policy == "always" and
              .build == null and any(.volumes[]; .type == "bind" and .target == "/podcasts")'
-      - name: Verify the release version in the image
+      - name: Verify the writable host bind mount
+        if: matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          mount_root="$(mktemp -d "$PWD/.bind-test.XXXXXX")"
+          export BIND_TEST_DIR="$mount_root/podcast library"
+          trap 'rm -f "$BIND_TEST_DIR/from-host" "$BIND_TEST_DIR/from-container"; rmdir "$BIND_TEST_DIR" "$mount_root"' EXIT
+          mkdir -p "$BIND_TEST_DIR"
+          printf 'host\n' > "$BIND_TEST_DIR/from-host"
+          bash .github/scripts/local-compose.sh docker-compose.yml |
+            sed 's|^        source: .*|        source: ${BIND_TEST_DIR:?}|' > "$RUNNER_TEMP/local-compose.yml"
+          docker compose -f "$RUNNER_TEMP/local-compose.yml" run --rm --no-deps --entrypoint sh ohdio \
+            -ec 'test "$(cat /podcasts/from-host)" = host; printf "container\n" > /podcasts/from-container'
+          test "$(cat "$BIND_TEST_DIR/from-container")" = container
+      - name: Verify the release version in the tested image
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -67,5 +125,14 @@ jobs:
           ARCH: ${{ matrix.arch }}
           TARGET_SHA: ${{ inputs.ref || github.sha }}
         run: |
+          (cd release-assets && sha256sum "ohlibre-linux-$ARCH.tar.gz" > "ohlibre-linux-$ARCH.tar.gz.sha256")
           bash .workflow-code/.github/scripts/image-archives.sh store "$GITHUB_RUN_ID" \
-            "$TARGET_SHA" "$ARCH" "ohlibre-linux-$ARCH.tar.gz"
+            "$TARGET_SHA" "$ARCH" "release-assets/ohlibre-linux-$ARCH.tar.gz"
+      - name: Upload the tested image archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ohdio-linux-${{ matrix.arch }}-${{ steps.tree.outputs.sha }}
+          path: release-assets/ohlibre-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
