@@ -17,6 +17,7 @@ async function exercise(options = {}) {
   const run = {
     id: 12, run_attempt: 1, workflow_id: 3, event: "pull_request",
     head_sha: "head", head_branch: options.pr?.head?.ref || "dependabot/update", html_url: "https://ci/12",
+    head_repository: { owner: { login: "owner" } },
   };
   const pr = {
     number: 7, state: "open", user: { login: "dependabot[bot]" },
@@ -37,6 +38,11 @@ async function exercise(options = {}) {
       compareCommitsWithBasehead: async () => ({ data: { behind_by: options.behind || 0 } }),
     },
     pulls: {
+      list: async args => {
+        assert.equal(args.head, `owner:${run.head_branch}`);
+        assert.equal(args.state, "open");
+        return [pr];
+      },
       listFiles: async () => options.files || [{ filename: ".github/workflows/ci.yml", status: "modified" }],
       updateBranch: async args => calls.push(["update", args]),
       merge: async args => { calls.push(["merge", args]); return { data: { merged: true } }; },

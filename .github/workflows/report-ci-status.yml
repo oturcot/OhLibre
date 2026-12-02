@@ -28,8 +28,9 @@ jobs:
           script: |
             const run = context.payload.workflow_run;
             const { owner, repo } = context.repo;
-            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
-              owner, repo, commit_sha: run.head_sha, per_page: 100
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: "open",
+              head: `${run.head_repository.owner.login}:${run.head_branch}`, per_page: 100
             });
             const pr = prs.find(p => p.state === "open" && p.head.sha === run.head_sha &&
               p.head.ref === run.head_branch &&
@@ -78,8 +79,9 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const run = context.payload.workflow_run;
-            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
-              owner, repo, commit_sha: run.head_sha, per_page: 100
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: "open",
+              head: `${run.head_repository.owner.login}:${run.head_branch}`, per_page: 100
             });
             const pr = prs.find(p => p.state === "open" && p.head.sha === run.head_sha &&
               p.head.ref === run.head_branch && p.head.repo?.full_name === `${owner}/${repo}` &&
