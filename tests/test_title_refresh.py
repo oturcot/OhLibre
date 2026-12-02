@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import unicodedata
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -115,6 +116,33 @@ class TitleRefreshTest(unittest.TestCase):
             changed = replace(episode, title="Épisode complet / test")
             library.refresh_titles([changed], due)
             self.assertEqual(list(library.output.glob("*.mp3")), [output])
+            self.assertEqual(probe(output)["tags"]["title"], changed.title)
+
+    def test_title_refresh_handles_canonically_equivalent_filenames(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("302", aired, [101]), "302")
+        episode = replace(episode, title=unicodedata.normalize("NFD", "Café provisoire"))
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "302")
+            with patch("library.fetch", side_effect=audio):
+                library.publish(episode, "2026-11-16", "05:30", 1)
+
+            old, = library.output.glob("*.mp3")
+            decomposed_name = unicodedata.normalize("NFD", old.name)
+            decomposed_path = old.with_name(decomposed_name)
+            if old != decomposed_path:
+                old.replace(decomposed_path)
+            entry = library.state["entries"][episode.id]
+            entry["filename"] = decomposed_name
+            library.save()
+            due = datetime.fromisoformat(entry["title_next"])
+            changed = replace(episode, title=unicodedata.normalize("NFC", episode.title))
+
+            library.refresh_titles([changed], due)
+
+            output, = library.output.glob("*.mp3")
+            self.assertEqual(unicodedata.normalize("NFC", output.name),
+                             "2026-11-16_Café provisoire.mp3")
             self.assertEqual(probe(output)["tags"]["title"], changed.title)
 
     def test_case_only_rename_on_case_insensitive_filesystem(self) -> None:
