@@ -101,4 +101,11 @@ assert.equal(permitted(followup, {
     workflow_run: { event: "workflow_dispatch", head_branch: "main", conclusion: "failure" },
   },
 }), false);
+const publish = fs.readFileSync(path.join(workflows, "publish-ohdio.yml"), "utf8");
+const dockerhub = publish.split("\n  dockerhub:\n")[1]?.split("\n  publish:\n")[0];
+assert.ok(dockerhub, "Missing Docker Hub publication job");
+assert.doesNotMatch(dockerhub, /ref:\s*\$\{\{\s*inputs\.ref\s*\}\}/);
+assert.match(dockerhub, /ref:\s*\$\{\{\s*github\.workflow_sha\s*\}\}/);
+assert.match(dockerhub, /bash \.workflow-code\/\.github\/scripts\/stamp-image-version\.sh/);
+assert.match(dockerhub, /bash \.workflow-code\/\.github\/scripts\/publish-dockerhub\.sh/);
 console.log("CI authorization tests passed.");
