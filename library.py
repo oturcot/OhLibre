@@ -317,6 +317,17 @@ class Library:
             logging.warning("Épisode %s : liste audio incomplète ou modifiée, fichier conservé", episode.id)
             return False
 
+        if len(episode.media) < expected or not episode.media:
+            logging.info("Épisode %s en attente : %d/%d segment(s) annoncé(s)",
+                         episode.id, len(episode.media), expected)
+            return False
+        if len(episode.media) > 1:
+            for mid in episode.media:
+                if not (self.work / f"{mid}.mp3").is_file() and manifest(mid) is None:
+                    logging.info("Épisode %s en attente : média %s pas encore accessible",
+                                 episode.id, mid)
+                    return False
+
         summary = episode.summary or (entry.get("summary", "") if entry else "")
         ready: list[str] = []
         for mid in episode.media:
@@ -326,27 +337,18 @@ class Library:
                     logging.info("Téléchargement du média %s — %s : %s",
                                  mid, episode.show_title, episode.title)
                     if not fetch(mid, path):
-                        break
+                        return False
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     logging.warning("Média %s indisponible : %s", mid, error)
-                    break
+                    return False
             ready.append(mid)
-            if len(ready) == 1 and len(episode.media) > 1 and not previous:
-                publish_audio(output, self.work, episode, date, hour, ready, summary)
-                previous = ready.copy()
-                self.record(episode, date, ready.copy(), False, filename, summary)
-                logging.info("%s : partiel (1 segment)", output)
-        complete = bool(ready) and len(ready) >= expected and len(ready) == len(episode.media)
-        if not ready or len(ready) < len(previous):
-            return False
 
         if ready != previous:
             publish_audio(output, self.work, episode, date, hour, ready, summary)
-            logging.info("%s : %s (%d segment(s))", output, "complet" if complete else "partiel", len(ready))
+            logging.info("%s : complet (%d segment(s))", output, len(ready))
 
-        self.record(episode, date, ready, complete, filename,
+        self.record(episode, date, ready, True, filename,
                     summary if ready != previous else None)
-        if complete:
-            for mid in ready:
-                (self.work / f"{mid}.mp3").unlink(missing_ok=True)
-        return complete
+        for mid in ready:
+            (self.work / f"{mid}.mp3").unlink(missing_ok=True)
+        return True

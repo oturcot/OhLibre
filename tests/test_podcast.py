@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from downloader import SCHEDULES, TORONTO, next_balado, select_scheduled, sync_balado
-from library import Library, episode_filename, ffmpeg
+from library import Library, episode_filename, ffmpeg, publish_audio
 from ohdio import discover, episodes, manifest
 
 
@@ -124,19 +124,20 @@ class DownloadTest(unittest.TestCase):
                 library.publish(episode, "2026-11-16", "20:30", 1)
             fetch.assert_not_called()
 
-    def test_first_segment_is_published_before_fetching_the_second(self) -> None:
+    def test_failed_second_download_does_not_publish_and_resumes_after_restart(self) -> None:
         show = "3858"
         schedule = SCHEDULES[show]
         slot = schedule.next_start(datetime(2026, 11, 16, tzinfo=TORONTO))
         ep, = episodes(fixture(show, slot - timedelta(minutes=10), [101, 102]), show)
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), show)
-            published_during_second_fetch: list[dict] = []
+            fetches: list[str] = []
+            second_available = False
 
             def fake_fetch(media_id: str, path: Path) -> bool:
-                if media_id == "102":
-                    output, = library.output.glob("*.mp3")
-                    published_during_second_fetch.append(probe(output))
+                fetches.append(media_id)
+                self.assertEqual(list(library.output.glob("*.mp3")), [])
+                if media_id == "102" and not second_available:
                     return False
                 ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
                        "-ac", "2", "-ar", "44100", "-b:a", "128k",
@@ -144,16 +145,61 @@ class DownloadTest(unittest.TestCase):
                 return True
 
             day = slot.date().isoformat()
-            with patch("library.fetch", side_effect=fake_fetch):
+            with patch("library.manifest", return_value="https://example.test/stream"), \
+                 patch("library.fetch", side_effect=fake_fetch):
                 self.assertFalse(library.publish(ep, day, schedule.tag_hour, schedule.parts))
 
-            self.assertEqual(len(published_during_second_fetch), 1)
-            self.assertAlmostEqual(float(published_during_second_fetch[0]["duration"]), 1, delta=0.1)
+            self.assertEqual(list(library.output.glob("*.mp3")), [])
+            self.assertNotIn(ep.id, library.state["entries"])
+            self.assertTrue((library.work / "101.mp3").is_file())
+            library = Library(Path(directory), show)
+            second_available = True
+            with patch("library.manifest", return_value="https://example.test/stream"), \
+                 patch("library.fetch", side_effect=fake_fetch):
+                self.assertTrue(library.publish(ep, day, schedule.tag_hour, schedule.parts))
             output, = library.output.glob("*.mp3")
-            self.assertAlmostEqual(float(probe(output)["duration"]), 1, delta=0.1)
-            self.assertEqual(library.state["entries"][ep.id]["media"], ["101"])
+            self.assertAlmostEqual(float(probe(output)["duration"]), 2, delta=0.15)
+            self.assertEqual(fetches, ["101", "102", "102"])
+            self.assertEqual(library.state["entries"][ep.id]["media"], ["101", "102"])
+            self.assertFalse((library.work / "101.mp3").exists())
+            self.assertFalse((library.work / "102.mp3").exists())
 
-    def test_partial_episode_keeps_path_when_title_changes_and_segments_arrive(self) -> None:
+    def test_three_segments_wait_for_full_list_and_all_manifests(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("3858", aired, [103, 101]), "3858")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3858")
+            with patch("library.fetch") as fetch, patch("library.manifest") as manifest:
+                self.assertFalse(library.publish(episode, "2026-11-16", "14:00", 3))
+                fetch.assert_not_called()
+                manifest.assert_not_called()
+                episode = replace(episode, media=("103", "101", "102"))
+                manifest.side_effect = ["https://example.test/stream", None]
+                self.assertFalse(library.publish(episode, "2026-11-16", "14:00", 3))
+                fetch.assert_not_called()
+            self.assertEqual(list(library.output.glob("*.mp3")), [])
+            self.assertNotIn(episode.id, library.state["entries"])
+            downloads = []
+
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                self.assertEqual(list(library.output.glob("*.mp3")), [])
+                downloads.append(media_id)
+                ffmpeg("-f", "lavfi", "-i", f"sine=frequency={int(media_id) * 4}",
+                       "-t", "1", "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+
+            with patch("library.manifest", return_value="https://example.test/stream"), \
+                 patch("library.fetch", side_effect=fake_fetch), \
+                 patch("library.publish_audio", wraps=publish_audio) as publish:
+                self.assertTrue(library.publish(episode, "2026-11-16", "14:00", 3))
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.args[5], ["103", "101", "102"])
+            self.assertEqual(downloads, ["103", "101", "102"])
+            output, = library.output.glob("*.mp3")
+            self.assertAlmostEqual(float(probe(output)["duration"]), 3, delta=0.2)
+
+    def test_legacy_partial_keeps_path_and_audio_until_all_segments_arrive(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("3858", aired, [101]), "3858")
         with tempfile.TemporaryDirectory() as directory:
@@ -166,8 +212,12 @@ class DownloadTest(unittest.TestCase):
                        "-write_xing", "0", str(path))
                 return True
 
-            with patch("library.fetch", side_effect=fake_fetch):
-                self.assertFalse(library.publish(episode, "2026-11-16", "13:00", 2))
+            with patch("library.manifest", return_value="https://example.test/stream"), \
+                 patch("library.fetch", side_effect=fake_fetch):
+                self.assertTrue(library.publish(episode, "2026-11-16", "13:00", 1))
+                library.state["entries"][episode.id]["complete"] = False
+                library.save()
+                fake_fetch("101", library.work / "101.mp3")
                 output, = library.output.glob("*.mp3")
                 due = datetime.fromisoformat(library.state["entries"][episode.id]["title_next"])
                 updated = replace(episode, title="Titre corrigé", summary="Résumé corrigé")
@@ -175,6 +225,12 @@ class DownloadTest(unittest.TestCase):
                 self.assertEqual(list(library.output.glob("*.mp3")), [output])
                 self.assertEqual(probe(output)["tags"]["title"], updated.title)
                 complete = replace(updated, media=("101", "102"))
+                before = output.read_bytes()
+                with patch("library.manifest", return_value=None), patch("library.fetch") as fetch:
+                    self.assertFalse(library.publish(complete, "2026-11-16", "13:00", 2))
+                    fetch.assert_not_called()
+                self.assertEqual(output.read_bytes(), before)
+                self.assertFalse(library.state["entries"][episode.id]["complete"])
                 self.assertTrue(library.publish(complete, "2026-11-16", "13:00", 2))
 
             library = Library(root, "3858")
@@ -187,7 +243,7 @@ class DownloadTest(unittest.TestCase):
             self.assertEqual(probe(output)["tags"]["title"], final.title)
             self.assertEqual(probe(output)["tags"]["description"], final.summary)
 
-    def test_six_shows_publish_once_and_replace_partial(self) -> None:
+    def test_six_shows_publish_only_complete_episodes_once(self) -> None:
         for show, schedule in SCHEDULES.items():
             with self.subTest(show=show), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -207,26 +263,26 @@ class DownloadTest(unittest.TestCase):
                            "-write_xing", "0", str(path))
                     return True
 
-                with patch("library.fetch", side_effect=fake_fetch):
+                with patch("library.manifest", return_value="https://example.test/stream"), \
+                     patch("library.fetch", side_effect=fake_fetch):
                     day = slot.date().isoformat()
-                    self.assertEqual(library.publish(ep, day, schedule.tag_hour, schedule.parts),
-                                     schedule.parts == 1)
+                    if schedule.parts > 1:
+                        self.assertFalse(library.publish(ep, day, schedule.tag_hour, schedule.parts))
+                        self.assertEqual(list(library.output.glob("*.mp3")), [])
+                        self.assertEqual(fetches, [])
+                        ep, = episodes(fixture(show, aired, [101, 102, 102]), show)
+                        with patch("library.manifest", side_effect=["https://example.test/stream", None]), \
+                             patch("library.fetch") as unavailable:
+                            self.assertFalse(library.publish(ep, day, schedule.tag_hour, schedule.parts))
+                            unavailable.assert_not_called()
+                        self.assertEqual(list(library.output.glob("*.mp3")), [])
+                    self.assertTrue(library.publish(ep, day, schedule.tag_hour, schedule.parts))
                     path, = list(library.output.glob("*.mp3"))
                     before = probe(path)
-                    self.assertAlmostEqual(float(before["duration"]), 1, delta=0.1)
+                    self.assertAlmostEqual(float(before["duration"]), schedule.parts, delta=0.15)
                     self.assertEqual(before["tags"]["date"], f"{day}T{schedule.tag_hour}")
                     self.assertEqual(before["tags"]["description"], ep.summary)
                     self.assertEqual(before["tags"]["comment"], ep.summary)
-                    if schedule.parts == 2:
-                        library = Library(root, show)
-                        ep, = episodes(fixture(show, aired, [101, 102, 102]), show)
-                        with patch("library.fetch", return_value=False) as unavailable:
-                            self.assertFalse(library.publish(ep, day, schedule.tag_hour, 2))
-                            unavailable.assert_called_once_with("102", library.work / "102.mp3")
-                        self.assertEqual(path, next(library.output.glob("*.mp3")))
-                        self.assertEqual(probe(path), before)
-                        self.assertTrue(library.publish(ep, day, schedule.tag_hour, 2))
-                        self.assertAlmostEqual(float(probe(path)["duration"]), 2, delta=0.15)
                     library = Library(root, show)
                     self.assertTrue(library.publish(ep, day, schedule.tag_hour, schedule.parts))
                     self.assertTrue(library.publish(replace(ep, id="306"), day, schedule.tag_hour, 1))
