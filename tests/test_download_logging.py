@@ -103,7 +103,8 @@ class DownloadLoggingTest(unittest.TestCase):
                           ("101", "102"), "Un balado public")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "987654")
-            with patch("library.fetch", return_value=False), self.assertLogs(level="INFO") as logs:
+            with patch("library.manifest", return_value="https://example.test/stream"), \
+                 patch("library.fetch", return_value=False), self.assertLogs(level="INFO") as logs:
                 self.assertFalse(library.publish(episode, now.date().isoformat(), "12:00", 2))
             self.assertTrue(any("Téléchargement du média 101" in line
                                 and "Un balado public" in line

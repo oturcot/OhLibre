@@ -195,9 +195,13 @@ class TitleRefreshTest(unittest.TestCase):
         episode, = episodes(fixture("3858", aired, [101]), "3858")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "3858")
-            with patch("library.fetch", side_effect=audio):
-                self.assertFalse(library.publish(episode, "2026-11-16", "13:00", 2))
+            with patch("library.manifest", return_value="https://example.test/stream"), \
+                 patch("library.fetch", side_effect=audio):
+                self.assertTrue(library.publish(episode, "2026-11-16", "13:00", 1))
                 entry = library.state["entries"][episode.id]
+                entry["complete"] = False
+                library.save()
+                audio("101", library.work / "101.mp3")
                 due = entry["title_next"]
                 until = entry["title_until"]
                 self.assertTrue(library.publish(replace(episode, media=("101", "102")),
