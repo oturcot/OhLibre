@@ -32,10 +32,35 @@ pendant sept jours : toutes les 5 minutes durant la première heure, puis toutes
 les 15 minutes jusqu'à 6 heures, 30 minutes jusqu'à 24 heures, une heure jusqu'à
 48 heures et enfin toutes les 24 heures.
 
-Pour un épisode publié en plusieurs segments, le chemin du premier fichier
-reste inchangé lors des corrections de titre et de l'ajout des segments. Le
-titre et la description restent à jour dans les métadonnées audio, même si le
-nom du fichier conserve le titre initial.
+Les épisodes multisegments sont téléchargés seulement quand le nombre de
+segments prévu est annoncé et que tous les flux annoncés sont accessibles.
+Ils sont assemblés dans l'ordre OHdio, puis publiés d'un seul coup par
+remplacement atomique. Il n'y a pas de limite de deux segments : dans
+`SCHEDULES` de [`downloader.py`](downloader.py), `parts` indique le nombre
+minimal attendu et `last_end` la fin prévue du dernier segment.
+
+Les premières vérifications ont lieu en heure `America/Toronto` :
+
+| Émission | Première vérification |
+| --- | --- |
+| Moteur de recherche | Lun.–jeu. 20 h |
+| Moteur en herbe | Ven. 19 h 30, épisode complet seulement |
+| Midi info | Lun.–ven. 13 h |
+| À la une | Lun.–ven. 5 h 30 |
+| Aujourd'hui l'histoire | Lun.–jeu. 18 h 55 |
+| Les années lumière | Dim. 14 h |
+
+OhLibre revérifie toutes les cinq minutes jusqu'à l'épisode complet, une
+rediffusion reconnue ou minuit. Au démarrage, il vérifie le dernier créneau
+passé sans télécharger l'émission du jour avant sa fin prévue. Les balados
+sans horaire connu restent vérifiés au démarrage, puis à 0 h, 6 h, 12 h et 18 h;
+tous leurs segments annoncés doivent être accessibles.
+
+Les anciens fichiers partiels et les segments en attente dans `.ohdio` sont
+conservés jusqu'à la publication complète au même chemin. Pour les épisodes
+multisegments, ce chemin reste aussi inchangé lors des corrections de titre :
+le titre et la description sont mis à jour dans les métadonnées audio, même
+si le nom du fichier conserve le titre initial.
 
 ## Avec Docker
 

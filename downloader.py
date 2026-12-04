@@ -23,7 +23,7 @@ FIVE_MINUTES = timedelta(minutes=5)
 @dataclass(frozen=True)
 class Schedule:
     days: range | tuple[int, ...]
-    first_end: time
+    last_end: time
     tag_hour: str
     parts: int = 1
     radio: bool = True
@@ -36,7 +36,7 @@ class Schedule:
     def next_start(self, now: datetime) -> datetime:
         for offset in range(8):
             day = now.date() + timedelta(days=offset)
-            candidate = datetime.combine(day, self.first_end, TORONTO)
+            candidate = datetime.combine(day, self.last_end, TORONTO)
             if day.weekday() in self.days and candidate > now:
                 return candidate
         raise RuntimeError("Horaire sans jour de diffusion")
@@ -44,7 +44,7 @@ class Schedule:
     def latest_start(self, now: datetime) -> datetime:
         for offset in range(8):
             day = now.date() - timedelta(days=offset)
-            candidate = datetime.combine(day, self.first_end, TORONTO)
+            candidate = datetime.combine(day, self.last_end, TORONTO)
             if day.weekday() in self.days and candidate <= now:
                 return candidate
         raise RuntimeError("Horaire sans jour de diffusion")
@@ -54,10 +54,10 @@ SCHEDULES = {
     "6056": Schedule(range(4), time(20), "20:00", name="Moteur de recherche"),
     "12879": Schedule((4,), time(19, 30), "19:30", radio=False,
                       title_prefix="épisode complet", name="Moteur en herbe"),
-    "3858": Schedule(range(5), time(12, 10), "13:00", parts=2, name="Midi info"),
+    "3858": Schedule(range(5), time(13), "13:00", parts=2, name="Midi info"),
     "302": Schedule(range(5), time(5, 30), "05:30", name="À la une"),
     "3855": Schedule(range(4), time(18, 55), "20:30", name="Aujourd'hui l'histoire"),
-    "52": Schedule((6,), time(13, 6), "14:00", parts=2, name="Les années lumière"),
+    "52": Schedule((6,), time(14), "14:00", parts=2, name="Les années lumière"),
 }
 
 
@@ -120,7 +120,9 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
                              and (schedule is None or schedule.accepts(ep))]
                 latest = max(originals, key=lambda ep: ep.aired, default=None)
                 if latest:
-                    if schedule and (episode is None or latest.id != episode.id):
+                    if (schedule and slot
+                            and latest.aired.astimezone(TORONTO).date() <= slot.date()
+                            and (episode is None or latest.id != episode.id)):
                         day = latest.aired.astimezone(TORONTO).date().isoformat()
                         library.publish(latest, day, schedule.tag_hour, schedule.parts)
                     library.verify_latest(latest)
