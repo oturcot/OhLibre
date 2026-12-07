@@ -131,7 +131,12 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
                     raise
                 logging.warning("Émission %s : %s", show_name, error)
                 complete = False
-            library.refresh_titles(items, datetime.now(TORONTO))
+            try:
+                library.refresh_titles(items, datetime.now(TORONTO))
+            except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+                if once:
+                    raise
+                logging.warning("Émission %s : suivi des métadonnées impossible : %s", show_name, error)
             if active and not complete:
                 midnight = datetime.combine(now.date() + timedelta(days=1), time(), TORONTO)
                 next_check = min(next_check, midnight, now + FIVE_MINUTES, key=datetime.timestamp)
