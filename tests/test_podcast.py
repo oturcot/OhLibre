@@ -89,39 +89,41 @@ class DownloadTest(unittest.TestCase):
             self.assertEqual(list(library.output.glob("*.mp3")), [output])
 
     def test_missing_completed_episode_is_not_downloaded_again(self) -> None:
-        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
         episode, = episodes(fixture("3855", aired, [101]), "3855")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             library = Library(root, "3855")
             library.set_show_title(episode.show_title)
-            filename = episode_filename("2026-11-16", episode.title)
-            library.record(episode, "2026-11-16", ["101"], True, filename)
+            filename = episode_filename(date, episode.title)
+            library.record(episode, date, ["101"], True, filename)
             with patch("library.fetch", return_value=False) as fetch:
                 with self.assertRaises(FileNotFoundError):
-                    library.publish(episode, "2026-11-16", "20:30", 1)
+                    library.publish(episode, date, "20:30", 1)
                 fetch.assert_not_called()
                 self.assertFalse((library.output / filename).exists())
                 library = Library(root, "3855")
                 with self.assertRaises(FileNotFoundError):
-                    library.publish(episode, "2026-11-16", "20:30", 1)
+                    library.publish(episode, date, "20:30", 1)
                 fetch.assert_not_called()
                 output = library.output / filename
                 output.write_bytes(b"restored audio")
-                self.assertTrue(library.publish(episode, "2026-11-16", "20:30", 1))
+                self.assertTrue(library.publish(episode, date, "20:30", 1))
                 fetch.assert_not_called()
                 self.assertEqual(output.read_bytes(), b"restored audio")
 
     def test_missing_legacy_completed_episode_is_not_downloaded_again(self) -> None:
-        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
         episode, = episodes(fixture("3855", aired, [101]), "3855")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "3855")
             library.state["entries"][episode.id] = {
-                "date": "2026-11-16", "media": ["101"], "complete": True,
+                "date": date, "media": ["101"], "complete": True,
             }
             with patch("library.fetch", return_value=False) as fetch, self.assertRaises(FileNotFoundError):
-                library.publish(episode, "2026-11-16", "20:30", 1)
+                library.publish(episode, date, "20:30", 1)
             fetch.assert_not_called()
 
     def test_missing_episode_check_respects_one_calendar_month(self) -> None:
