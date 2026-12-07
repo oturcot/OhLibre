@@ -103,6 +103,7 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
         if startup or active or schedule is None or title_due:
             items = None
             try:
+                library.prune(now)
                 items = discover(show, schedule.radio if schedule else False)
                 if items:
                     show_name = items[0].show_title

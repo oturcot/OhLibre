@@ -169,6 +169,77 @@ class DownloadTest(unittest.TestCase):
             library.index.write_text('{"floor": "", "entries": {}}', encoding="utf-8")
             library.save()
 
+    def test_prune_preserves_active_entries_and_blocks_old_redownloads(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "789")
+            output = root / "existing.mp3"
+            output.write_bytes(b"audio")
+            library.state["entries"] = {
+                "old": {"date": "2026-01-30", "media": ["101"], "complete": True},
+                "boundary": {"date": "2026-01-31", "media": ["102"], "complete": True},
+                "partial": {"date": "2025-01-01", "media": ["103"], "complete": False},
+                "active": {"date": "2025-01-01", "media": ["104"], "complete": True,
+                           "title_started": now.isoformat(),
+                           "title_next": now.isoformat(),
+                           "title_until": (now + timedelta(days=1)).isoformat()},
+            }
+            library.save()
+            library.prune(now)
+            library = Library(root, "789")
+            self.assertEqual(set(library.state["entries"]), {"boundary", "partial", "active"})
+            self.assertEqual(library.state["retained_since"], "2026-01-31")
+            self.assertEqual(output.read_bytes(), b"audio")
+            old, = episodes(fixture("789", now - timedelta(days=100), [101]), "789")
+            with patch("library.fetch") as fetch:
+                self.assertTrue(library.publish(old, "2025-12-21", "12:00", 1))
+                fetch.assert_not_called()
+            library.prune(now + timedelta(days=2))
+            self.assertNotIn("active", library.state["entries"])
+            self.assertIn("partial", library.state["entries"])
+            library.prune(now - timedelta(days=90))
+            self.assertEqual(library.state["retained_since"], "2026-02-02")
+
+    def test_prune_does_not_prevent_first_old_episode(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        old, = episodes(fixture("789", now - timedelta(days=100), [101]), "789")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "789")
+            library.prune(now)
+            with patch("library.fetch", return_value=False) as fetch:
+                self.assertFalse(library.publish(old, old.aired.date().isoformat(), "12:00", 1))
+                fetch.assert_called_once()
+
+    def test_prune_allows_retry_of_old_first_balado_after_restart(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        old, = episodes(fixture("789", now - timedelta(days=100), [101]), "789")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "789")
+            with patch("library.fetch", return_value=False):
+                self.assertFalse(sync_balado([old], library, now))
+            library = Library(root, "789")
+            library.prune(now)
+            with patch("library.fetch", return_value=False) as fetch:
+                self.assertFalse(sync_balado([old], library, now))
+                fetch.assert_called_once()
+
+    def test_prune_restores_state_if_index_save_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "789")
+            library.state["entries"]["old"] = {
+                "date": "2025-01-01", "media": ["101"], "complete": True,
+            }
+            library.save()
+            with patch.object(library, "save", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    library.prune(datetime(2026, 3, 31, tzinfo=TORONTO))
+            self.assertIn("old", library.state["entries"])
+            self.assertNotIn("retained_since", library.state)
+            library.prune(datetime(2026, 3, 31, tzinfo=TORONTO))
+            self.assertNotIn("old", Library(Path(directory), "789").state["entries"])
+
     def test_failed_second_download_does_not_publish_and_resumes_after_restart(self) -> None:
         show = "3858"
         schedule = SCHEDULES[show]

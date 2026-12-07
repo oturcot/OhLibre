@@ -38,6 +38,7 @@ class Entry(TypedDict):
 class State(TypedDict):
     floor: str
     entries: dict[str, Entry]
+    retained_since: NotRequired[str]
 
 
 def ffmpeg(*args: str) -> None:
@@ -143,6 +144,35 @@ class Library:
         temp.write_text(json.dumps(self.state), encoding="utf-8")
         temp.replace(self.index)
         self.has_index = True
+
+    def prune(self, now: datetime) -> None:
+        self.require_index()
+        if not self.has_index:
+            return
+        if not self.state["entries"] and "retained_since" not in self.state:
+            return
+        cutoff = months_ago(now, 2).date().isoformat()
+        cutoff = max(cutoff, self.state.get("retained_since", cutoff))
+        entries = self.state["entries"]
+        expired = {
+            key for key, entry in entries.items()
+            if entry["complete"] and entry["date"] < cutoff
+            and not ("title_next" in entry and "title_until" in entry
+                     and now <= datetime.fromisoformat(entry["title_until"]))
+        }
+        if expired or self.state.get("retained_since") != cutoff:
+            old_cutoff = self.state.get("retained_since")
+            self.state["entries"] = {key: entry for key, entry in entries.items() if key not in expired}
+            self.state["retained_since"] = cutoff
+            try:
+                self.save()
+            except (OSError, TypeError, ValueError):
+                self.state["entries"] = entries
+                if old_cutoff is None:
+                    self.state.pop("retained_since", None)
+                else:
+                    self.state["retained_since"] = old_cutoff
+                raise
 
     def record(self, episode: Episode, date: str, media: list[str], complete: bool,
                filename: str, summary: str | None = None) -> None:
@@ -310,6 +340,8 @@ class Library:
         entries = self.state["entries"]
         entry = entries.get(episode.id)
         if episode.replay:
+            return True
+        if entry is None and date < self.state.get("retained_since", ""):
             return True
         self.set_show_title(episode.show_title)
         if any(set(episode.media).intersection(other["media"])

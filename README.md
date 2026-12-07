@@ -29,6 +29,12 @@ Si un index déjà chargé disparaît, OhLibre interrompt les téléchargements 
 signale une erreur jusqu'à son retour. La présence d'un index ne garantit pas
 à elle seule que le NAS est monté ; vérifie le montage avant un premier
 démarrage, car un index absent peut aussi correspondre à une installation neuve.
+L'index ne conserve que les deux derniers mois de publications complètes.
+Les épisodes incomplets et ceux dont le suivi des métadonnées est encore actif
+restent indexés jusqu'à la fin de leur traitement. Les fichiers audio ne sont
+pas supprimés. Les anciens épisodes ne sont pas retéléchargés après leur
+retrait de l'index, mais une rediffusion utilisant uniquement des identifiants
+audio plus anciens que cette période ne peut plus être reconnue par l'index.
 
 Après la publication, OhLibre vérifie les changements de titre et de description
 pendant sept jours : toutes les 5 minutes durant la première heure, puis toutes
