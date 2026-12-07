@@ -120,6 +120,20 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
                 originals = [ep for ep in items if not ep.replay and ep.aired <= now
                              and (schedule is None or schedule.accepts(ep))]
                 latest = max(originals, key=lambda ep: ep.aired, default=None)
+                for old in originals:
+                    if schedule:
+                        if ((episode is not None and old.id == episode.id)
+                                or (latest is not None and old.id == latest.id
+                                    and slot is not None
+                                    and latest.aired.astimezone(TORONTO).date() <= slot.date())):
+                            continue
+                        hour, expected = schedule.tag_hour, schedule.parts
+                    else:
+                        floor = library.state["floor"]
+                        if not floor or old.aired >= datetime.fromisoformat(floor):
+                            continue
+                        hour, expected = old.aired.astimezone(TORONTO).strftime("%H:%M"), 1
+                    complete = library.restore_missing(old, now, hour, expected) and complete
                 if latest:
                     if (schedule and slot
                             and latest.aired.astimezone(TORONTO).date() <= slot.date()

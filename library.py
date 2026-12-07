@@ -188,6 +188,7 @@ class Library:
         else:
             entry.update(date=date, media=media, complete=complete, filename=filename)
             if summary is not None:
+                entry["title"] = episode.title
                 entry["summary"] = summary
         self.state["entries"][episode.id] = entry
         self.save()
@@ -256,6 +257,20 @@ class Library:
         if (episode.title != entry.get("title")
                 or (episode.summary and episode.summary != entry.get("summary", ""))):
             self.update_metadata(episode, entry)
+
+    def restore_missing(self, episode: Episode, now: datetime, hour: str, expected: int) -> bool:
+        self.require_index()
+        entry = self.state["entries"].get(episode.id)
+        if (episode.replay or entry is None or not entry["complete"]
+                or episode.aired < months_ago(now, 1)):
+            return True
+        self.set_show_title(episode.show_title)
+        filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
+        if Path(filename).name != filename or "\\" in filename:
+            raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
+        if (self.output / filename).is_file():
+            return True
+        return self.publish(episode, entry["date"], hour, expected)
 
     def update_metadata(self, episode: Episode, entry: Entry) -> None:
         self.set_show_title(episode.show_title)
@@ -355,17 +370,20 @@ class Library:
         if filename is not None and (Path(filename).name != filename or "\\" in filename):
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         old = self.output / f"{date}-{episode.id}.mp3"
-        if entry and filename is None and old.is_file():
+        if entry and filename is None and (entry["complete"] or old.is_file()):
             filename = old.name
+        missing = False
         if entry and entry["complete"]:
             if episode.aired < months_ago(datetime.now(TORONTO), 1):
                 return True
             published = self.output / filename if filename is not None else old
             if not published.is_file():
-                raise FileNotFoundError(
-                    f"Épisode {episode.id} déjà publié mais fichier introuvable : {published}; "
-                    "vérifier le montage ou restaurer le fichier"
-                )
+                if not self.has_index:
+                    raise FileNotFoundError(f"Index {self.index} introuvable : vérifier le montage")
+                if published.exists():
+                    raise FileExistsError(f"Publication refusée : {published} n'est pas un fichier")
+                missing = True
+                logging.info("Épisode %s : fichier manquant, retéléchargement", episode.id)
         if filename is None:
             filename = episode_filename(date, episode.title)
             output = self.output / filename
@@ -381,6 +399,8 @@ class Library:
             logging.warning("Épisode %s : liste audio incomplète ou modifiée, fichier conservé", episode.id)
             return False
 
+        if missing and entry:
+            expected = max(expected, len(entry["media"]))
         if len(episode.media) < expected or not episode.media:
             logging.info("Épisode %s en attente : %d/%d segment(s) annoncé(s)",
                          episode.id, len(episode.media), expected)
@@ -407,12 +427,15 @@ class Library:
                     return False
             ready.append(mid)
 
-        if ready != previous:
+        if missing or ready != previous:
+            self.require_index()
+            if missing and output.exists():
+                raise FileExistsError(f"Publication refusée : {output} est réapparu pendant le téléchargement")
             publish_audio(output, self.work, episode, date, hour, ready, summary)
             logging.info("%s : complet (%d segment(s))", output, len(ready))
 
         self.record(episode, date, ready, True, filename,
-                    summary if ready != previous else None)
+                    summary if missing or ready != previous else None)
         for mid in ready:
             (self.work / f"{mid}.mp3").unlink(missing_ok=True)
         return True
