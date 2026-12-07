@@ -31,13 +31,10 @@ def probe(path: Path) -> dict:
 
 
 class DownloadTest(unittest.TestCase):
-    def test_long_episode_title_fits_filesystem_limit(self) -> None:
-        for title in ("a" * 300, "é" * 200):
-            filename = episode_filename("2026-11-16", title)
-            self.assertLessEqual(len(filename.encode("utf-8")), 255)
-            self.assertLessEqual(len(f".{Path(filename).stem}.tmp".encode("utf-8")), 255)
-            self.assertTrue(filename.startswith("2026-11-16_"))
-            self.assertTrue(filename.endswith(".mp3"))
+    def test_filename_rejects_unsafe_or_oversized_identifiers(self) -> None:
+        for show, episode_id in (("../302", "305"), ("302", "3/5"), ("302", "1" * 250)):
+            with self.subTest(show=show, episode=episode_id), self.assertRaises(ValueError):
+                episode_filename("2026-11-16", show, episode_id)
 
     def test_reuses_existing_unicode_show_directory_without_moving_old_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -57,14 +54,14 @@ class DownloadTest(unittest.TestCase):
         episode, = episodes(fixture("302", aired, [101]), "302")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "302")
-            output = Path(directory) / "Émission 302" / "2026-11-16_Épisode complet test.mp3"
+            output = Path(directory) / "Émission 302" / "2026-11-16_302_305.mp3"
             output.parent.mkdir()
             output.write_bytes(b"other")
             with self.assertRaises(FileExistsError):
                 library.publish(episode, "2026-11-16", "05:30", 1)
             self.assertEqual(output.read_bytes(), b"other")
 
-    def test_title_filename_preserves_original_id3_title(self) -> None:
+    def test_identifier_filename_preserves_original_id3_title(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")
         episode = replace(episode, title="Une histoire : de A à Z / suite")
@@ -80,13 +77,30 @@ class DownloadTest(unittest.TestCase):
             with patch("library.fetch", side_effect=fake_fetch):
                 self.assertTrue(library.publish(episode, "2026-11-16", "05:30", 1))
             output, = library.output.glob("*.mp3")
-            self.assertEqual(output.name, "2026-11-16_Une histoire de A à Z suite.mp3")
+            self.assertEqual(output.name, "2026-11-16_302_305.mp3")
             self.assertEqual(probe(output)["tags"]["title"], episode.title)
             with patch("library.fetch") as fetch:
                 self.assertTrue(library.publish(replace(episode, title="Titre modifié"),
                                                 "2026-11-16", "05:30", 1))
                 fetch.assert_not_called()
             self.assertEqual(list(library.output.glob("*.mp3")), [output])
+
+    def test_same_day_episodes_with_the_same_title_have_distinct_paths(self) -> None:
+        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("302", aired, [101]), "302")
+        other = replace(episode, id="306", media=("102",))
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "302")
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+            with patch("library.fetch", side_effect=fake_fetch):
+                self.assertTrue(library.publish(episode, "2026-11-16", "05:30", 1))
+                self.assertTrue(library.publish(other, "2026-11-16", "05:30", 1))
+            self.assertEqual({path.name for path in library.output.glob("*.mp3")},
+                             {"2026-11-16_302_305.mp3", "2026-11-16_302_306.mp3"})
 
     def test_missing_completed_episode_is_downloaded_again_at_original_path(self) -> None:
         aired = datetime.now(TORONTO)
@@ -96,7 +110,7 @@ class DownloadTest(unittest.TestCase):
             root = Path(directory)
             library = Library(root, "3855")
             library.set_show_title(episode.show_title)
-            filename = episode_filename(date, episode.title)
+            filename = episode_filename(date, "3855", episode.id)
             library.record(episode, date, ["101"], True, filename)
             def fake_fetch(media_id: str, path: Path) -> bool:
                 ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",

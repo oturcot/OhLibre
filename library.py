@@ -63,15 +63,15 @@ def fetch(media_id: str, path: Path) -> bool:
     return True
 
 
-def episode_filename(date: str, title: str) -> str:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+def episode_filename(date: str, show: str, episode_id: str) -> str:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
         raise ValueError(f"Date de fichier invalide : {date!r}")
-    title = unicodedata.normalize("NFC", re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title))
-    title = " ".join(title.split()).strip(" .")
-    title = title.encode("utf-8")[:239].decode("utf-8", errors="ignore").rstrip(" .")
-    if not title:
-        raise ValueError("Titre d'épisode inutilisable comme nom de fichier")
-    return f"{date}_{title}.mp3"
+    if not re.fullmatch(r"[0-9]+", show) or not re.fullmatch(r"[0-9]+", episode_id):
+        raise ValueError("Identifiant d'émission ou d'épisode invalide")
+    filename = f"{date}_{show}_{episode_id}.mp3"
+    if len(filename) > 254:
+        raise ValueError("Identifiants trop longs pour un nom de fichier")
+    return filename
 
 
 def publish_audio(output: Path, work: Path, episode: Episode, date: str, hour: str,
@@ -96,6 +96,7 @@ def publish_audio(output: Path, work: Path, episode: Episode, date: str, hour: s
 class Library:
     def __init__(self, root: Path, show: str) -> None:
         self.root = root
+        self.show = show
         self.output = root / show
         self.work = root / ".ohdio" / show
         self.work.mkdir(parents=True, exist_ok=True)
@@ -278,13 +279,8 @@ class Library:
         if Path(filename).name != filename or "\\" in filename:
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         source = self.output / filename
-        destination = (source if not entry["complete"] or len(entry["media"]) > 1
-                       else self.output / episode_filename(entry["date"], episode.title))
         temp = source.with_name(f".{source.stem}.tmp")
         summary = episode.summary or entry.get("summary", "")
-        same_file = destination == source
-        if not same_file and destination.exists() and source.samefile(destination):
-            same_file = True
         try:
             metadata = ["-metadata", f"title={episode.title}"]
             if summary:
@@ -292,60 +288,10 @@ class Library:
                                  "-metadata", f"comment={summary}"])
             ffmpeg("-i", str(source), "-map", "0", "-map_metadata", "0", "-c", "copy",
                    "-id3v2_version", "4", *metadata, "-f", "mp3", str(temp))
-            if not same_file:
-                with destination.open("xb"):
-                    pass
-                old_title = entry.get("title")
-                old_summary = entry.get("summary")
-                try:
-                    temp.replace(destination)
-                    entry["filename"] = destination.name
-                    entry["title"] = episode.title
-                    entry["summary"] = summary
-                    self.save()
-                except (OSError, ValueError):
-                    entry["filename"] = filename
-                    if old_title is None:
-                        entry.pop("title", None)
-                    else:
-                        entry["title"] = old_title
-                    if old_summary is None:
-                        entry.pop("summary", None)
-                    else:
-                        entry["summary"] = old_summary
-                    destination.unlink(missing_ok=True)
-                    raise
-                source.unlink()
-            else:
-                temp.replace(source)
-                if destination != source:
-                    staging = self.work / f".title-{episode.id}.tmp"
-                    with staging.open("xb"):
-                        pass
-                    moved = False
-                    try:
-                        source.replace(staging)
-                        moved = True
-                        try:
-                            with destination.open("xb"):
-                                pass
-                        except OSError:
-                            logging.error("Épisode %s : fichier conservé dans %s", episode.id, staging)
-                            raise
-                        try:
-                            staging.replace(destination)
-                        except OSError:
-                            destination.unlink(missing_ok=True)
-                            staging.replace(source)
-                            raise
-                    except OSError:
-                        if not moved:
-                            staging.unlink(missing_ok=True)
-                        raise
-                    entry["filename"] = destination.name
-                entry["title"] = episode.title
-                entry["summary"] = summary
-                self.save()
+            temp.replace(source)
+            entry["title"] = episode.title
+            entry["summary"] = summary
+            self.save()
         finally:
             temp.unlink(missing_ok=True)
         logging.info("Épisode %s : métadonnées mises à jour", episode.id)
@@ -385,7 +331,7 @@ class Library:
                 missing = True
                 logging.info("Épisode %s : fichier manquant, retéléchargement", episode.id)
         if filename is None:
-            filename = episode_filename(date, episode.title)
+            filename = episode_filename(date, self.show, episode.id)
             output = self.output / filename
             if output.exists():
                 raise FileExistsError(f"Publication refusée : {output} existe déjà sans index")
