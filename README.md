@@ -20,11 +20,11 @@ ce nom peut être inconnu jusqu'à la première récupération d'épisodes.
 
 Le dossier par défaut est `./podcasts`. Conserve son sous-dossier caché
 `.ohdio` : il permet la déduplication et la reprise.
-Si un épisode complet indexé du dernier mois est introuvable, OhLibre signale
-l'erreur sans le retélécharger. Vérifie le montage de la bibliothèque ou
-restaure le fichier à son emplacement d'origine. Les épisodes indexés plus
-anciens ne sont pas vérifiés ni retéléchargés. Le dernier épisode disponible
-du dernier mois est aussi vérifié pour son titre et sa description.
+Si un épisode complet indexé du dernier mois est introuvable et figure encore
+sur la page OHdio, OhLibre tente de le retélécharger à son emplacement d'origine.
+Les épisodes indexés plus anciens ne sont pas vérifiés ni retéléchargés.
+Le dernier épisode disponible du dernier mois est aussi vérifié pour son titre
+et sa description.
 Si un index déjà chargé disparaît, OhLibre interrompt les téléchargements et
 signale une erreur jusqu'à son retour. La présence d'un index ne garantit pas
 à elle seule que le NAS est monté ; vérifie le montage avant un premier
