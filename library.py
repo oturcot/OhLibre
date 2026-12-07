@@ -392,13 +392,15 @@ class Library:
         output = self.output / filename
         if not entry and output.exists():
             raise FileExistsError(f"Publication refusée : {output} existe déjà sans index")
-        previous = entry["media"] if entry and (missing or output.is_file()) else []
+        previous = entry["media"] if entry and output.is_file() else []
         if entry and entry["complete"] and output.is_file() and list(episode.media) == previous:
             return True
         if previous and tuple(previous) != episode.media[:len(previous)]:
             logging.warning("Épisode %s : liste audio incomplète ou modifiée, fichier conservé", episode.id)
             return False
 
+        if missing and entry:
+            expected = max(expected, len(entry["media"]))
         if len(episode.media) < expected or not episode.media:
             logging.info("Épisode %s en attente : %d/%d segment(s) annoncé(s)",
                          episode.id, len(episode.media), expected)
