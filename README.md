@@ -66,10 +66,11 @@ sans horaire connu restent vérifiés au démarrage, puis à 0 h, 6 h, 12 h et 1
 tous leurs segments annoncés doivent être accessibles.
 
 Les anciens fichiers partiels et les segments en attente dans `.ohdio` sont
-conservés jusqu'à la publication complète au même chemin. Pour les épisodes
-multisegments, ce chemin reste aussi inchangé lors des corrections de titre :
-le titre et la description sont mis à jour dans les métadonnées audio, même
-si le nom du fichier conserve le titre initial.
+conservés jusqu'à la publication complète au même chemin. Les nouveaux fichiers
+utilisent le nom `AAAA-MM-JJ_ID-émission_ID-épisode.mp3` (par exemple
+`2026-11-16_302_305.mp3`). Les fichiers existants conservent leur nom. Une
+correction de titre ou de description modifie les métadonnées audio sans
+renommer le fichier.
 
 ## Avec Docker
 
