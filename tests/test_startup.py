@@ -13,6 +13,27 @@ from ohdio import Episode
 
 
 class StartupTest(unittest.TestCase):
+    def test_startup_prunes_index_before_discovery(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "789")
+            library.state["entries"]["old"] = {
+                "date": "2025-01-01", "media": ["101"], "complete": True,
+            }
+            library.save()
+            with patch("downloader.datetime", Clock), patch("downloader.discover", return_value=[]):
+                run("789", root, Event(), True)
+            library = Library(root, "789")
+            self.assertNotIn("old", library.state["entries"])
+            self.assertEqual(library.state["retained_since"], "2026-01-31")
+
     def test_startup_logs_the_running_release_version(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"OHDIO_SHOWS": "302", "OHDIO_OUTPUT": directory,
