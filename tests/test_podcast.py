@@ -193,16 +193,18 @@ class DownloadTest(unittest.TestCase):
                         library.verify_latest(episode)
                         fetch.assert_not_called()
 
-    def test_missing_episode_rejects_changed_media_and_a_restored_file(self) -> None:
+    def test_missing_episode_waits_for_all_segments_and_preserves_a_restored_file(self) -> None:
         aired = datetime.now(TORONTO)
         date = aired.date().isoformat()
         episode, = episodes(fixture("3855", aired, [101]), "3855")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "3855")
-            library.record(episode, date, ["101"], True, "original.mp3")
-            with patch("library.fetch") as fetch, self.assertLogs(level="WARNING"):
-                self.assertFalse(library.publish(replace(episode, media=("102",)), date, "20:30", 1))
+            library.record(episode, date, ["101", "102"], True, "original.mp3")
+            with patch("library.fetch") as fetch:
+                self.assertFalse(library.publish(episode, date, "20:30", 1))
                 fetch.assert_not_called()
+            library.state["entries"][episode.id]["media"] = ["101"]
+            library.save()
 
             def restore_during_fetch(media_id: str, path: Path) -> bool:
                 path.write_bytes(b"segment")
@@ -213,6 +215,26 @@ class DownloadTest(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     library.publish(episode, date, "20:30", 1)
             self.assertEqual((library.output / "original.mp3").read_bytes(), b"restored")
+
+    def test_missing_episode_accepts_updated_media_identifiers(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
+        episode, = episodes(fixture("3855", aired, [102]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.record(episode, date, ["101"], True, "original.mp3")
+
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+
+            with patch("library.fetch", side_effect=fake_fetch) as fetch:
+                self.assertTrue(library.publish(episode, date, "20:30", 1))
+            self.assertEqual(fetch.call_args.args[0], "102")
+            self.assertEqual(library.state["entries"][episode.id]["media"], ["102"])
+            self.assertEqual(probe(library.output / "original.mp3")["tags"]["title"], episode.title)
 
     def test_index_disappearing_during_recovery_blocks_publication(self) -> None:
         aired = datetime.now(TORONTO)
