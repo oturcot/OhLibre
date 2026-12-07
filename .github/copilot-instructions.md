@@ -30,8 +30,8 @@ Suivre aussi les instructions de [AGENTS.md](../AGENTS.md).
 - Pour les émissions programmées, revérifier toutes les cinq minutes jusqu'à
   l'épisode complet, une rediffusion reconnue ou minuit. Au démarrage, vérifier
   le dernier créneau passé, sans rattraper tous les créneaux manqués.
-- Publier le premier segment sous `AAAA-MM-JJ_titre de l'épisode.mp3`.
-  Nettoyer le nom de fichier sans modifier le titre ID3. Assembler les segments
+- Publier les nouveaux fichiers sous `AAAA-MM-JJ_ID-émission_ID-épisode.mp3`.
+  Conserver le nom des fichiers existants et le titre ID3. Assembler les segments
   avec FFmpeg dans l'ordre annoncé et remplacer atomiquement le même fichier.
   Les serveurs doivent rescanner le fichier pour voir sa nouvelle durée.
 - Vérifier le titre des nouveaux épisodes toutes les 15 minutes pendant six

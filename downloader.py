@@ -103,6 +103,7 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
         if startup or active or schedule is None or title_due:
             items = None
             try:
+                library.prune(now)
                 items = discover(show, schedule.radio if schedule else False)
                 if items:
                     show_name = items[0].show_title
@@ -119,6 +120,20 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
                 originals = [ep for ep in items if not ep.replay and ep.aired <= now
                              and (schedule is None or schedule.accepts(ep))]
                 latest = max(originals, key=lambda ep: ep.aired, default=None)
+                for old in originals:
+                    if schedule:
+                        if ((episode is not None and old.id == episode.id)
+                                or (latest is not None and old.id == latest.id
+                                    and slot is not None
+                                    and latest.aired.astimezone(TORONTO).date() <= slot.date())):
+                            continue
+                        hour, expected = schedule.tag_hour, schedule.parts
+                    else:
+                        floor = library.state["floor"]
+                        if not floor or old.aired >= datetime.fromisoformat(floor):
+                            continue
+                        hour, expected = old.aired.astimezone(TORONTO).strftime("%H:%M"), 1
+                    complete = library.restore_missing(old, now, hour, expected) and complete
                 if latest:
                     if (schedule and slot
                             and latest.aired.astimezone(TORONTO).date() <= slot.date()
@@ -131,7 +146,12 @@ def run(show: str, root: Path, stop: Event, once: bool) -> None:
                     raise
                 logging.warning("Émission %s : %s", show_name, error)
                 complete = False
-            library.refresh_titles(items, datetime.now(TORONTO))
+            try:
+                library.refresh_titles(items, datetime.now(TORONTO))
+            except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+                if once:
+                    raise
+                logging.warning("Émission %s : suivi des métadonnées impossible : %s", show_name, error)
             if active and not complete:
                 midnight = datetime.combine(now.date() + timedelta(days=1), time(), TORONTO)
                 next_check = min(next_check, midnight, now + FIVE_MINUTES, key=datetime.timestamp)

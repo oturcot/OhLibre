@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import URLError
 
 from downloader import SCHEDULES, TORONTO, next_balado, select_scheduled, sync_balado
-from library import Library, episode_filename, ffmpeg, publish_audio
+from library import Library, episode_filename, ffmpeg, months_ago, publish_audio
 from ohdio import discover, episodes, manifest
 
 
@@ -31,13 +31,10 @@ def probe(path: Path) -> dict:
 
 
 class DownloadTest(unittest.TestCase):
-    def test_long_episode_title_fits_filesystem_limit(self) -> None:
-        for title in ("a" * 300, "é" * 200):
-            filename = episode_filename("2026-11-16", title)
-            self.assertLessEqual(len(filename.encode("utf-8")), 255)
-            self.assertLessEqual(len(f".{Path(filename).stem}.tmp".encode("utf-8")), 255)
-            self.assertTrue(filename.startswith("2026-11-16_"))
-            self.assertTrue(filename.endswith(".mp3"))
+    def test_filename_rejects_unsafe_or_oversized_identifiers(self) -> None:
+        for show, episode_id in (("../302", "305"), ("302", "3/5"), ("302", "1" * 250)):
+            with self.subTest(show=show, episode=episode_id), self.assertRaises(ValueError):
+                episode_filename("2026-11-16", show, episode_id)
 
     def test_reuses_existing_unicode_show_directory_without_moving_old_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -57,14 +54,14 @@ class DownloadTest(unittest.TestCase):
         episode, = episodes(fixture("302", aired, [101]), "302")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "302")
-            output = Path(directory) / "Émission 302" / "2026-11-16_Épisode complet test.mp3"
+            output = Path(directory) / "Émission 302" / "2026-11-16_302_305.mp3"
             output.parent.mkdir()
             output.write_bytes(b"other")
             with self.assertRaises(FileExistsError):
                 library.publish(episode, "2026-11-16", "05:30", 1)
             self.assertEqual(output.read_bytes(), b"other")
 
-    def test_title_filename_preserves_original_id3_title(self) -> None:
+    def test_identifier_filename_preserves_original_id3_title(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")
         episode = replace(episode, title="Une histoire : de A à Z / suite")
@@ -80,7 +77,7 @@ class DownloadTest(unittest.TestCase):
             with patch("library.fetch", side_effect=fake_fetch):
                 self.assertTrue(library.publish(episode, "2026-11-16", "05:30", 1))
             output, = library.output.glob("*.mp3")
-            self.assertEqual(output.name, "2026-11-16_Une histoire de A à Z suite.mp3")
+            self.assertEqual(output.name, "2026-11-16_302_305.mp3")
             self.assertEqual(probe(output)["tags"]["title"], episode.title)
             with patch("library.fetch") as fetch:
                 self.assertTrue(library.publish(replace(episode, title="Titre modifié"),
@@ -88,41 +85,264 @@ class DownloadTest(unittest.TestCase):
                 fetch.assert_not_called()
             self.assertEqual(list(library.output.glob("*.mp3")), [output])
 
-    def test_missing_completed_episode_is_not_downloaded_again(self) -> None:
+    def test_same_day_episodes_with_the_same_title_have_distinct_paths(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+        episode, = episodes(fixture("302", aired, [101]), "302")
+        other = replace(episode, id="306", media=("102",))
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "302")
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+            with patch("library.fetch", side_effect=fake_fetch):
+                self.assertTrue(library.publish(episode, "2026-11-16", "05:30", 1))
+                self.assertTrue(library.publish(other, "2026-11-16", "05:30", 1))
+            self.assertEqual({path.name for path in library.output.glob("*.mp3")},
+                             {"2026-11-16_302_305.mp3", "2026-11-16_302_306.mp3"})
+
+    def test_missing_completed_episode_is_downloaded_again_at_original_path(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
         episode, = episodes(fixture("3855", aired, [101]), "3855")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             library = Library(root, "3855")
             library.set_show_title(episode.show_title)
-            filename = episode_filename("2026-11-16", episode.title)
-            library.record(episode, "2026-11-16", ["101"], True, filename)
-            with patch("library.fetch", return_value=False) as fetch:
-                with self.assertRaises(FileNotFoundError):
-                    library.publish(episode, "2026-11-16", "20:30", 1)
-                fetch.assert_not_called()
-                self.assertFalse((library.output / filename).exists())
-                library = Library(root, "3855")
-                with self.assertRaises(FileNotFoundError):
-                    library.publish(episode, "2026-11-16", "20:30", 1)
-                fetch.assert_not_called()
-                output = library.output / filename
-                output.write_bytes(b"restored audio")
-                self.assertTrue(library.publish(episode, "2026-11-16", "20:30", 1))
-                fetch.assert_not_called()
-                self.assertEqual(output.read_bytes(), b"restored audio")
+            filename = episode_filename(date, "3855", episode.id)
+            library.record(episode, date, ["101"], True, filename)
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
 
-    def test_missing_legacy_completed_episode_is_not_downloaded_again(self) -> None:
-        aired = datetime(2026, 11, 16, tzinfo=TORONTO)
+            with patch("library.fetch", return_value=False) as fetch:
+                self.assertFalse(library.publish(episode, date, "20:30", 1))
+                fetch.assert_called_once()
+                self.assertFalse((library.output / filename).exists())
+            library = Library(root, "3855")
+            episode = replace(episode, title="Titre actualisé")
+            with patch("library.fetch", side_effect=fake_fetch) as fetch:
+                self.assertTrue(library.publish(episode, date, "20:30", 1))
+                fetch.assert_called_once()
+            output = library.output / filename
+            self.assertEqual(probe(output)["tags"]["title"], episode.title)
+            self.assertEqual(library.state["entries"][episode.id]["filename"], filename)
+            self.assertEqual(library.state["entries"][episode.id]["title"], episode.title)
+            with patch("library.fetch") as fetch:
+                self.assertTrue(library.publish(episode, date, "20:30", 1))
+                fetch.assert_not_called()
+
+    def test_missing_episode_requires_a_persisted_index(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
         episode, = episodes(fixture("3855", aired, [101]), "3855")
         with tempfile.TemporaryDirectory() as directory:
             library = Library(Path(directory), "3855")
             library.state["entries"][episode.id] = {
-                "date": "2026-11-16", "media": ["101"], "complete": True,
+                "date": date, "media": ["101"], "complete": True,
             }
             with patch("library.fetch", return_value=False) as fetch, self.assertRaises(FileNotFoundError):
-                library.publish(episode, "2026-11-16", "20:30", 1)
+                library.publish(episode, date, "20:30", 1)
             fetch.assert_not_called()
+
+    def test_missing_legacy_episode_recovers_its_original_filename(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
+        episode, = episodes(fixture("3855", aired, [101]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.state["entries"][episode.id] = {
+                "date": date, "media": ["101"], "complete": True,
+            }
+            library.save()
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+            with patch("library.fetch", side_effect=fake_fetch):
+                self.assertTrue(library.publish(episode, date, "20:30", 1))
+            self.assertTrue((library.output / f"{date}-{episode.id}.mp3").is_file())
+
+    def test_missing_episode_check_respects_one_calendar_month(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        cutoff = datetime(2026, 2, 28, 12, tzinfo=TORONTO)
+        self.assertEqual(months_ago(now, 1), cutoff)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        with tempfile.TemporaryDirectory() as directory, patch("library.datetime", Clock):
+            library = Library(Path(directory), "3855")
+            for aired, recent in ((cutoff - timedelta(seconds=1), False), (cutoff, True)):
+                episode, = episodes(fixture("3855", aired, [101]), "3855")
+                library.record(episode, aired.date().isoformat(), ["101"], True, "missing.mp3")
+                with patch("library.fetch", return_value=False) as fetch:
+                    if recent:
+                        self.assertFalse(library.publish(episode, aired.date().isoformat(), "20:30", 1))
+                        with self.assertRaises(FileNotFoundError):
+                            library.verify_latest(episode)
+                        fetch.assert_called_once()
+                    else:
+                        self.assertTrue(library.publish(episode, aired.date().isoformat(), "20:30", 1))
+                        library.verify_latest(episode)
+                        fetch.assert_not_called()
+
+    def test_missing_episode_waits_for_all_segments_and_preserves_a_restored_file(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
+        episode, = episodes(fixture("3855", aired, [101]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.record(episode, date, ["101", "102"], True, "original.mp3")
+            with patch("library.fetch") as fetch:
+                self.assertFalse(library.publish(episode, date, "20:30", 1))
+                fetch.assert_not_called()
+            library.state["entries"][episode.id]["media"] = ["101"]
+            library.save()
+
+            def restore_during_fetch(media_id: str, path: Path) -> bool:
+                path.write_bytes(b"segment")
+                (library.output / "original.mp3").write_bytes(b"restored")
+                return True
+
+            with patch("library.fetch", side_effect=restore_during_fetch):
+                with self.assertRaises(FileExistsError):
+                    library.publish(episode, date, "20:30", 1)
+            self.assertEqual((library.output / "original.mp3").read_bytes(), b"restored")
+
+    def test_missing_episode_accepts_updated_media_identifiers(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
+        episode, = episodes(fixture("3855", aired, [102]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.record(episode, date, ["101"], True, "original.mp3")
+
+            def fake_fetch(media_id: str, path: Path) -> bool:
+                ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                       "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                       "-write_xing", "0", str(path))
+                return True
+
+            with patch("library.fetch", side_effect=fake_fetch) as fetch:
+                self.assertTrue(library.publish(episode, date, "20:30", 1))
+            self.assertEqual(fetch.call_args.args[0], "102")
+            self.assertEqual(library.state["entries"][episode.id]["media"], ["102"])
+            self.assertEqual(probe(library.output / "original.mp3")["tags"]["title"], episode.title)
+
+    def test_index_disappearing_during_recovery_blocks_publication(self) -> None:
+        aired = datetime.now(TORONTO)
+        date = aired.date().isoformat()
+        episode, = episodes(fixture("3855", aired, [101]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.record(episode, date, ["101"], True, "original.mp3")
+
+            def lose_index(media_id: str, path: Path) -> bool:
+                path.write_bytes(b"segment")
+                library.index.unlink()
+                return True
+
+            with patch("library.fetch", side_effect=lose_index):
+                with self.assertRaisesRegex(FileNotFoundError, "Index .* introuvable"):
+                    library.publish(episode, date, "20:30", 1)
+            self.assertFalse((library.output / "original.mp3").exists())
+
+    def test_disappearing_index_blocks_downloads_and_is_not_recreated(self) -> None:
+        aired = datetime.now(TORONTO)
+        episode, = episodes(fixture("3855", aired, [101]), "3855")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "3855")
+            library.save()
+            library.index.unlink()
+            with patch("library.fetch") as fetch:
+                with self.assertRaisesRegex(FileNotFoundError, "Index .* introuvable"):
+                    library.publish(episode, aired.date().isoformat(), "20:30", 1)
+                with self.assertRaisesRegex(FileNotFoundError, "Index .* introuvable"):
+                    library.save()
+                with self.assertRaisesRegex(FileNotFoundError, "Index .* introuvable"):
+                    library.refresh_titles([], aired)
+                fetch.assert_not_called()
+            self.assertFalse(library.index.exists())
+            library.index.write_text('{"floor": "", "entries": {}}', encoding="utf-8")
+            library.save()
+
+    def test_prune_preserves_active_entries_and_blocks_old_redownloads(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "789")
+            output = root / "existing.mp3"
+            output.write_bytes(b"audio")
+            library.state["entries"] = {
+                "old": {"date": "2026-01-30", "media": ["101"], "complete": True},
+                "boundary": {"date": "2026-01-31", "media": ["102"], "complete": True},
+                "partial": {"date": "2025-01-01", "media": ["103"], "complete": False},
+                "active": {"date": "2025-01-01", "media": ["104"], "complete": True,
+                           "title_started": now.isoformat(),
+                           "title_next": now.isoformat(),
+                           "title_until": (now + timedelta(days=1)).isoformat()},
+            }
+            library.save()
+            library.prune(now)
+            library = Library(root, "789")
+            self.assertEqual(set(library.state["entries"]), {"boundary", "partial", "active"})
+            self.assertEqual(library.state["retained_since"], "2026-01-31")
+            self.assertEqual(output.read_bytes(), b"audio")
+            old, = episodes(fixture("789", now - timedelta(days=100), [101]), "789")
+            with patch("library.fetch") as fetch:
+                self.assertTrue(library.publish(old, "2025-12-21", "12:00", 1))
+                fetch.assert_not_called()
+            library.prune(now + timedelta(days=2))
+            self.assertNotIn("active", library.state["entries"])
+            self.assertIn("partial", library.state["entries"])
+            library.prune(now - timedelta(days=90))
+            self.assertEqual(library.state["retained_since"], "2026-02-02")
+
+    def test_prune_does_not_prevent_first_old_episode(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        old, = episodes(fixture("789", now - timedelta(days=100), [101]), "789")
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "789")
+            library.prune(now)
+            with patch("library.fetch", return_value=False) as fetch:
+                self.assertFalse(library.publish(old, old.aired.date().isoformat(), "12:00", 1))
+                fetch.assert_called_once()
+
+    def test_prune_allows_retry_of_old_first_balado_after_restart(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+        old, = episodes(fixture("789", now - timedelta(days=100), [101]), "789")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "789")
+            with patch("library.fetch", return_value=False):
+                self.assertFalse(sync_balado([old], library, now))
+            library = Library(root, "789")
+            library.prune(now)
+            with patch("library.fetch", return_value=False) as fetch:
+                self.assertFalse(sync_balado([old], library, now))
+                fetch.assert_called_once()
+
+    def test_prune_restores_state_if_index_save_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            library = Library(Path(directory), "789")
+            library.state["entries"]["old"] = {
+                "date": "2025-01-01", "media": ["101"], "complete": True,
+            }
+            library.save()
+            with patch.object(library, "save", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    library.prune(datetime(2026, 3, 31, tzinfo=TORONTO))
+            self.assertIn("old", library.state["entries"])
+            self.assertNotIn("retained_since", library.state)
+            library.prune(datetime(2026, 3, 31, tzinfo=TORONTO))
+            self.assertNotIn("old", Library(Path(directory), "789").state["entries"])
 
     def test_failed_second_download_does_not_publish_and_resumes_after_restart(self) -> None:
         show = "3858"

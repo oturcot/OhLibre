@@ -3,11 +3,24 @@ import logging
 import re
 import subprocess
 import unicodedata
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NotRequired, TypedDict
+from zoneinfo import ZoneInfo
 
 from ohdio import Episode, manifest
+
+
+TORONTO = ZoneInfo("America/Toronto")
+
+
+def months_ago(now: datetime, months: int) -> datetime:
+    local = now.astimezone(TORONTO)
+    year, month = divmod(local.year * 12 + local.month - 1 - months, 12)
+    month += 1
+    return local.replace(year=year, month=month,
+                         day=min(local.day, monthrange(year, month)[1]))
 
 
 class Entry(TypedDict):
@@ -25,6 +38,7 @@ class Entry(TypedDict):
 class State(TypedDict):
     floor: str
     entries: dict[str, Entry]
+    retained_since: NotRequired[str]
 
 
 def ffmpeg(*args: str) -> None:
@@ -49,15 +63,15 @@ def fetch(media_id: str, path: Path) -> bool:
     return True
 
 
-def episode_filename(date: str, title: str) -> str:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+def episode_filename(date: str, show: str, episode_id: str) -> str:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
         raise ValueError(f"Date de fichier invalide : {date!r}")
-    title = unicodedata.normalize("NFC", re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title))
-    title = " ".join(title.split()).strip(" .")
-    title = title.encode("utf-8")[:239].decode("utf-8", errors="ignore").rstrip(" .")
-    if not title:
-        raise ValueError("Titre d'épisode inutilisable comme nom de fichier")
-    return f"{date}_{title}.mp3"
+    if not re.fullmatch(r"[0-9]+", show) or not re.fullmatch(r"[0-9]+", episode_id):
+        raise ValueError("Identifiant d'émission ou d'épisode invalide")
+    filename = f"{date}_{show}_{episode_id}.mp3"
+    if len(filename) > 254:
+        raise ValueError("Identifiants trop longs pour un nom de fichier")
+    return filename
 
 
 def publish_audio(output: Path, work: Path, episode: Episode, date: str, hour: str,
@@ -82,12 +96,14 @@ def publish_audio(output: Path, work: Path, episode: Episode, date: str, hour: s
 class Library:
     def __init__(self, root: Path, show: str) -> None:
         self.root = root
+        self.show = show
         self.output = root / show
         self.work = root / ".ohdio" / show
         self.work.mkdir(parents=True, exist_ok=True)
         self.index = self.work / "index.json"
+        self.has_index = self.index.exists()
         self.state: State = (json.loads(self.index.read_text(encoding="utf-8"))
-                             if self.index.exists() else {"floor": "", "entries": {}})
+                             if self.has_index else {"floor": "", "entries": {}})
         now = datetime.now(timezone.utc)
         migrated = False
         for entry in self.state["entries"].values():
@@ -114,10 +130,50 @@ class Library:
         self.output = matches[0] if matches else self.root / name
         self.output.mkdir(parents=True, exist_ok=True)
 
+    def require_index(self) -> None:
+        if self.has_index:
+            try:
+                self.index.stat()
+            except FileNotFoundError as error:
+                raise FileNotFoundError(
+                    f"Index {self.index} introuvable : vérifier le montage de la bibliothèque"
+                ) from error
+
     def save(self) -> None:
+        self.require_index()
         temp = self.index.with_suffix(".tmp")
         temp.write_text(json.dumps(self.state), encoding="utf-8")
         temp.replace(self.index)
+        self.has_index = True
+
+    def prune(self, now: datetime) -> None:
+        self.require_index()
+        if not self.has_index:
+            return
+        if not self.state["entries"] and "retained_since" not in self.state:
+            return
+        cutoff = months_ago(now, 2).date().isoformat()
+        cutoff = max(cutoff, self.state.get("retained_since", cutoff))
+        entries = self.state["entries"]
+        expired = {
+            key for key, entry in entries.items()
+            if entry["complete"] and entry["date"] < cutoff
+            and not ("title_next" in entry and "title_until" in entry
+                     and now <= datetime.fromisoformat(entry["title_until"]))
+        }
+        if expired or self.state.get("retained_since") != cutoff:
+            old_cutoff = self.state.get("retained_since")
+            self.state["entries"] = {key: entry for key, entry in entries.items() if key not in expired}
+            self.state["retained_since"] = cutoff
+            try:
+                self.save()
+            except (OSError, TypeError, ValueError):
+                self.state["entries"] = entries
+                if old_cutoff is None:
+                    self.state.pop("retained_since", None)
+                else:
+                    self.state["retained_since"] = old_cutoff
+                raise
 
     def record(self, episode: Episode, date: str, media: list[str], complete: bool,
                filename: str, summary: str | None = None) -> None:
@@ -133,6 +189,7 @@ class Library:
         else:
             entry.update(date=date, media=media, complete=complete, filename=filename)
             if summary is not None:
+                entry["title"] = episode.title
                 entry["summary"] = summary
         self.state["entries"][episode.id] = entry
         self.save()
@@ -145,6 +202,7 @@ class Library:
         return min(checks, default=None)
 
     def refresh_titles(self, items: list[Episode] | None, now: datetime) -> None:
+        self.require_index()
         episodes = {episode.id: episode for episode in items or [] if not episode.replay}
         for episode_id, entry in self.state["entries"].items():
             if "title_next" not in entry or "title_until" not in entry:
@@ -185,8 +243,11 @@ class Library:
                                 episode_id, error)
 
     def verify_latest(self, episode: Episode) -> None:
+        self.require_index()
         entry = self.state["entries"].get(episode.id)
         if entry is None:
+            return
+        if episode.aired < months_ago(datetime.now(TORONTO), 1):
             return
         self.set_show_title(episode.show_title)
         filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
@@ -198,19 +259,28 @@ class Library:
                 or (episode.summary and episode.summary != entry.get("summary", ""))):
             self.update_metadata(episode, entry)
 
+    def restore_missing(self, episode: Episode, now: datetime, hour: str, expected: int) -> bool:
+        self.require_index()
+        entry = self.state["entries"].get(episode.id)
+        if (episode.replay or entry is None or not entry["complete"]
+                or episode.aired < months_ago(now, 1)):
+            return True
+        self.set_show_title(episode.show_title)
+        filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
+        if Path(filename).name != filename or "\\" in filename:
+            raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
+        if (self.output / filename).is_file():
+            return True
+        return self.publish(episode, entry["date"], hour, expected)
+
     def update_metadata(self, episode: Episode, entry: Entry) -> None:
         self.set_show_title(episode.show_title)
         filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
         if Path(filename).name != filename or "\\" in filename:
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         source = self.output / filename
-        destination = (source if not entry["complete"] or len(entry["media"]) > 1
-                       else self.output / episode_filename(entry["date"], episode.title))
         temp = source.with_name(f".{source.stem}.tmp")
         summary = episode.summary or entry.get("summary", "")
-        same_file = destination == source
-        if not same_file and destination.exists() and source.samefile(destination):
-            same_file = True
         try:
             metadata = ["-metadata", f"title={episode.title}"]
             if summary:
@@ -218,68 +288,21 @@ class Library:
                                  "-metadata", f"comment={summary}"])
             ffmpeg("-i", str(source), "-map", "0", "-map_metadata", "0", "-c", "copy",
                    "-id3v2_version", "4", *metadata, "-f", "mp3", str(temp))
-            if not same_file:
-                with destination.open("xb"):
-                    pass
-                old_title = entry.get("title")
-                old_summary = entry.get("summary")
-                try:
-                    temp.replace(destination)
-                    entry["filename"] = destination.name
-                    entry["title"] = episode.title
-                    entry["summary"] = summary
-                    self.save()
-                except (OSError, ValueError):
-                    entry["filename"] = filename
-                    if old_title is None:
-                        entry.pop("title", None)
-                    else:
-                        entry["title"] = old_title
-                    if old_summary is None:
-                        entry.pop("summary", None)
-                    else:
-                        entry["summary"] = old_summary
-                    destination.unlink(missing_ok=True)
-                    raise
-                source.unlink()
-            else:
-                temp.replace(source)
-                if destination != source:
-                    staging = self.work / f".title-{episode.id}.tmp"
-                    with staging.open("xb"):
-                        pass
-                    moved = False
-                    try:
-                        source.replace(staging)
-                        moved = True
-                        try:
-                            with destination.open("xb"):
-                                pass
-                        except OSError:
-                            logging.error("Épisode %s : fichier conservé dans %s", episode.id, staging)
-                            raise
-                        try:
-                            staging.replace(destination)
-                        except OSError:
-                            destination.unlink(missing_ok=True)
-                            staging.replace(source)
-                            raise
-                    except OSError:
-                        if not moved:
-                            staging.unlink(missing_ok=True)
-                        raise
-                    entry["filename"] = destination.name
-                entry["title"] = episode.title
-                entry["summary"] = summary
-                self.save()
+            temp.replace(source)
+            entry["title"] = episode.title
+            entry["summary"] = summary
+            self.save()
         finally:
             temp.unlink(missing_ok=True)
         logging.info("Épisode %s : métadonnées mises à jour", episode.id)
 
     def publish(self, episode: Episode, date: str, hour: str, expected: int) -> bool:
+        self.require_index()
         entries = self.state["entries"]
         entry = entries.get(episode.id)
         if episode.replay:
+            return True
+        if entry is None and date < self.state.get("retained_since", ""):
             return True
         self.set_show_title(episode.show_title)
         if any(set(episode.media).intersection(other["media"])
@@ -293,17 +316,22 @@ class Library:
         if filename is not None and (Path(filename).name != filename or "\\" in filename):
             raise ValueError(f"Nom de fichier indexé invalide : {filename!r}")
         old = self.output / f"{date}-{episode.id}.mp3"
-        if entry and filename is None and old.is_file():
+        if entry and filename is None and (entry["complete"] or old.is_file()):
             filename = old.name
+        missing = False
         if entry and entry["complete"]:
+            if episode.aired < months_ago(datetime.now(TORONTO), 1):
+                return True
             published = self.output / filename if filename is not None else old
             if not published.is_file():
-                raise FileNotFoundError(
-                    f"Épisode {episode.id} déjà publié mais fichier introuvable : {published}; "
-                    "vérifier le montage ou restaurer le fichier"
-                )
+                if not self.has_index:
+                    raise FileNotFoundError(f"Index {self.index} introuvable : vérifier le montage")
+                if published.exists():
+                    raise FileExistsError(f"Publication refusée : {published} n'est pas un fichier")
+                missing = True
+                logging.info("Épisode %s : fichier manquant, retéléchargement", episode.id)
         if filename is None:
-            filename = episode_filename(date, episode.title)
+            filename = episode_filename(date, self.show, episode.id)
             output = self.output / filename
             if output.exists():
                 raise FileExistsError(f"Publication refusée : {output} existe déjà sans index")
@@ -317,6 +345,8 @@ class Library:
             logging.warning("Épisode %s : liste audio incomplète ou modifiée, fichier conservé", episode.id)
             return False
 
+        if missing and entry:
+            expected = max(expected, len(entry["media"]))
         if len(episode.media) < expected or not episode.media:
             logging.info("Épisode %s en attente : %d/%d segment(s) annoncé(s)",
                          episode.id, len(episode.media), expected)
@@ -343,12 +373,15 @@ class Library:
                     return False
             ready.append(mid)
 
-        if ready != previous:
+        if missing or ready != previous:
+            self.require_index()
+            if missing and output.exists():
+                raise FileExistsError(f"Publication refusée : {output} est réapparu pendant le téléchargement")
             publish_audio(output, self.work, episode, date, hour, ready, summary)
             logging.info("%s : complet (%d segment(s))", output, len(ready))
 
         self.record(episode, date, ready, True, filename,
-                    summary if ready != previous else None)
+                    summary if missing or ready != previous else None)
         for mid in ready:
             (self.work / f"{mid}.mp3").unlink(missing_ok=True)
         return True

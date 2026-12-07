@@ -21,7 +21,7 @@ def audio(media_id: str, path: Path) -> bool:
 
 
 class TitleRefreshTest(unittest.TestCase):
-    def test_latest_old_episode_is_checked_after_refresh_deadline(self) -> None:
+    def test_latest_old_episode_is_not_checked_after_refresh_deadline(self) -> None:
         aired = datetime(2020, 1, 1, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")
         with tempfile.TemporaryDirectory() as directory:
@@ -40,11 +40,10 @@ class TitleRefreshTest(unittest.TestCase):
                 run("302", root, Event(), True)
                 fetch.assert_not_called()
                 output, = library.output.glob("*.mp3")
-                self.assertEqual(probe(output)["tags"]["title"], updated.title)
-                self.assertEqual(probe(output)["tags"]["description"], updated.summary)
+                self.assertEqual(probe(output)["tags"]["title"], episode.title)
+                self.assertEqual(probe(output)["tags"]["description"], episode.summary)
                 output.unlink()
-                with self.assertRaises(FileNotFoundError):
-                    run("302", root, Event(), True)
+                run("302", root, Event(), True)
                 fetch.assert_not_called()
 
     def test_description_added_after_publication_updates_id3_without_downloading(self) -> None:
@@ -92,8 +91,8 @@ class TitleRefreshTest(unittest.TestCase):
                 library.refresh_titles([changed], due)
                 fetch.assert_not_called()
             new, = library.output.glob("*.mp3")
-            self.assertEqual(new.name, "2026-11-16_Le vrai titre suite.mp3")
-            self.assertFalse(old.exists())
+            self.assertEqual(new.name, "2026-11-16_302_305.mp3")
+            self.assertEqual(new, old)
             self.assertEqual(probe(new)["tags"]["title"], changed.title)
             self.assertEqual(probe(new)["tags"]["date"], "2026-11-16T05:30")
             self.assertEqual(library.state["entries"][episode.id]["filename"], new.name)
@@ -106,7 +105,7 @@ class TitleRefreshTest(unittest.TestCase):
             self.assertEqual(list(library.output.glob("*.mp3")), [final])
             self.assertIsNone(library.next_title_check(until + timedelta(seconds=1)))
 
-    def test_conflict_and_missing_episode_do_not_erase_existing_files(self) -> None:
+    def test_unrelated_file_and_missing_episode_do_not_erase_existing_files(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")
         with tempfile.TemporaryDirectory() as directory:
@@ -118,17 +117,16 @@ class TitleRefreshTest(unittest.TestCase):
             original, = library.output.glob("*.mp3")
             collision = library.output / "2026-11-16_Nouveau.mp3"
             collision.write_bytes(b"autre")
-            with self.assertLogs(level="WARNING"):
-                library.refresh_titles([replace(episode, title="Nouveau")], due)
+            library.refresh_titles([replace(episode, title="Nouveau")], due)
             self.assertEqual(collision.read_bytes(), b"autre")
-            self.assertEqual(probe(original)["tags"]["title"], episode.title)
+            self.assertEqual(probe(original)["tags"]["title"], "Nouveau")
             self.assertEqual(entry["filename"], original.name)
             with self.assertLogs(level="WARNING"):
                 library.refresh_titles([], due + timedelta(minutes=15))
             self.assertEqual(datetime.fromisoformat(entry["title_next"]), due + timedelta(minutes=20))
-            collision.unlink()
             library.refresh_titles([replace(episode, title="Nouveau")], due + timedelta(minutes=20))
-            self.assertEqual(probe(collision)["tags"]["title"], "Nouveau")
+            self.assertEqual(collision.read_bytes(), b"autre")
+            self.assertEqual(probe(original)["tags"]["title"], "Nouveau")
 
     def test_title_changes_with_same_sanitized_filename_update_metadata(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
@@ -154,7 +152,7 @@ class TitleRefreshTest(unittest.TestCase):
                 library.publish(episode, "2026-11-16", "05:30", 1)
 
             old, = library.output.glob("*.mp3")
-            decomposed_name = unicodedata.normalize("NFD", old.name)
+            decomposed_name = unicodedata.normalize("NFD", "2026-11-16_Café provisoire.mp3")
             decomposed_path = old.with_name(decomposed_name)
             if old != decomposed_path:
                 old.replace(decomposed_path)
@@ -167,11 +165,10 @@ class TitleRefreshTest(unittest.TestCase):
             library.refresh_titles([changed], due)
 
             output, = library.output.glob("*.mp3")
-            self.assertEqual(unicodedata.normalize("NFC", output.name),
-                             "2026-11-16_Café provisoire.mp3")
+            self.assertEqual(output.name, decomposed_path.name)
             self.assertEqual(probe(output)["tags"]["title"], changed.title)
 
-    def test_case_only_rename_on_case_insensitive_filesystem(self) -> None:
+    def test_legacy_title_filename_stays_unchanged(self) -> None:
         aired = datetime(2026, 11, 16, tzinfo=TORONTO)
         episode, = episodes(fixture("302", aired, [101]), "302")
         episode = replace(episode, title="Titre provisoire")
@@ -180,14 +177,15 @@ class TitleRefreshTest(unittest.TestCase):
             with patch("library.fetch", side_effect=audio):
                 library.publish(episode, "2026-11-16", "05:30", 1)
             old, = library.output.glob("*.mp3")
-            target = old.with_name(old.name.replace("provisoire", "PROVISOIRE"))
-            if not target.exists():
-                self.skipTest("système de fichiers sensible à la casse")
+            target = old.with_name("2026-11-16_Titre provisoire.mp3")
+            old.replace(target)
+            library.state["entries"][episode.id]["filename"] = target.name
+            library.save()
             due = datetime.fromisoformat(library.state["entries"][episode.id]["title_next"])
             changed = replace(episode, title="Titre PROVISOIRE")
             library.refresh_titles([changed], due)
             output, = library.output.glob("*.mp3")
-            self.assertEqual(output.name, target.name)
+            self.assertEqual(output, target)
             self.assertEqual(probe(output)["tags"]["title"], changed.title)
 
     def test_partial_episode_keeps_original_deadline_after_completion(self) -> None:

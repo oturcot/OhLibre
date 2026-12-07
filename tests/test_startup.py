@@ -8,11 +8,71 @@ from threading import Event
 from unittest.mock import patch
 
 from downloader import SCHEDULES, TORONTO, main, run
-from library import Library
+from library import Library, ffmpeg
 from ohdio import Episode
 
 
 class StartupTest(unittest.TestCase):
+    def test_recovers_older_indexed_episodes_present_on_ohdio(self) -> None:
+        now = datetime(2026, 3, 30, 20, tzinfo=TORONTO)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        for show in ("3855", "789"):
+            with self.subTest(show=show), tempfile.TemporaryDirectory() as directory, \
+                 patch("library.datetime", Clock), patch("downloader.datetime", Clock):
+                root = Path(directory)
+                latest = Episode("2", "Récent", "", now - timedelta(hours=2),
+                                 now - timedelta(hours=2), False, ("102",), "Émission")
+                old = Episode("1", "Ancien", "", now - timedelta(days=4),
+                              now - timedelta(days=4), False, ("101",), "Émission")
+                library = Library(root, show)
+                library.set_show_title("Émission")
+                library.record(old, old.aired.date().isoformat(), ["101"], True, "old.mp3")
+                library.record(latest, latest.aired.date().isoformat(), ["102"], True, "latest.mp3")
+                (library.output / "latest.mp3").write_bytes(b"existing")
+                if show == "789":
+                    library.state["floor"] = latest.aired.isoformat()
+                    library.save()
+
+                def fetch(media_id, path):
+                    ffmpeg("-f", "lavfi", "-i", "sine=frequency=431", "-t", "1",
+                           "-ac", "2", "-ar", "44100", "-b:a", "128k",
+                           "-write_xing", "0", str(path))
+                    return True
+
+                with patch("downloader.discover", return_value=[latest, old]), \
+                     patch("library.fetch", side_effect=fetch) as download:
+                    run(show, root, Event(), True)
+                self.assertEqual(download.call_count, 1)
+                self.assertEqual(download.call_args.args[0], "101")
+                self.assertTrue((library.output / "old.mp3").is_file())
+                self.assertEqual((library.output / "latest.mp3").read_bytes(), b"existing")
+
+    def test_startup_prunes_index_before_discovery(self) -> None:
+        now = datetime(2026, 3, 31, 12, tzinfo=TORONTO)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = Library(root, "789")
+            library.state["entries"]["old"] = {
+                "date": "2025-01-01", "media": ["101"], "complete": True,
+            }
+            library.save()
+            with patch("downloader.datetime", Clock), patch("downloader.discover", return_value=[]):
+                run("789", root, Event(), True)
+            library = Library(root, "789")
+            self.assertNotIn("old", library.state["entries"])
+            self.assertEqual(library.state["retained_since"], "2026-01-31")
+
     def test_startup_logs_the_running_release_version(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"OHDIO_SHOWS": "302", "OHDIO_OUTPUT": directory,
