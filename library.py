@@ -3,11 +3,24 @@ import logging
 import re
 import subprocess
 import unicodedata
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NotRequired, TypedDict
+from zoneinfo import ZoneInfo
 
 from ohdio import Episode, manifest
+
+
+TORONTO = ZoneInfo("America/Toronto")
+
+
+def months_ago(now: datetime, months: int) -> datetime:
+    local = now.astimezone(TORONTO)
+    year, month = divmod(local.year * 12 + local.month - 1 - months, 12)
+    month += 1
+    return local.replace(year=year, month=month,
+                         day=min(local.day, monthrange(year, month)[1]))
 
 
 class Entry(TypedDict):
@@ -86,8 +99,9 @@ class Library:
         self.work = root / ".ohdio" / show
         self.work.mkdir(parents=True, exist_ok=True)
         self.index = self.work / "index.json"
+        self.has_index = self.index.exists()
         self.state: State = (json.loads(self.index.read_text(encoding="utf-8"))
-                             if self.index.exists() else {"floor": "", "entries": {}})
+                             if self.has_index else {"floor": "", "entries": {}})
         now = datetime.now(timezone.utc)
         migrated = False
         for entry in self.state["entries"].values():
@@ -114,10 +128,21 @@ class Library:
         self.output = matches[0] if matches else self.root / name
         self.output.mkdir(parents=True, exist_ok=True)
 
+    def require_index(self) -> None:
+        if self.has_index:
+            try:
+                self.index.stat()
+            except FileNotFoundError as error:
+                raise FileNotFoundError(
+                    f"Index {self.index} introuvable : vérifier le montage de la bibliothèque"
+                ) from error
+
     def save(self) -> None:
+        self.require_index()
         temp = self.index.with_suffix(".tmp")
         temp.write_text(json.dumps(self.state), encoding="utf-8")
         temp.replace(self.index)
+        self.has_index = True
 
     def record(self, episode: Episode, date: str, media: list[str], complete: bool,
                filename: str, summary: str | None = None) -> None:
@@ -145,6 +170,7 @@ class Library:
         return min(checks, default=None)
 
     def refresh_titles(self, items: list[Episode] | None, now: datetime) -> None:
+        self.require_index()
         episodes = {episode.id: episode for episode in items or [] if not episode.replay}
         for episode_id, entry in self.state["entries"].items():
             if "title_next" not in entry or "title_until" not in entry:
@@ -185,8 +211,11 @@ class Library:
                                 episode_id, error)
 
     def verify_latest(self, episode: Episode) -> None:
+        self.require_index()
         entry = self.state["entries"].get(episode.id)
         if entry is None:
+            return
+        if episode.aired < months_ago(datetime.now(TORONTO), 1):
             return
         self.set_show_title(episode.show_title)
         filename = entry.get("filename", f'{entry["date"]}-{episode.id}.mp3')
@@ -277,6 +306,7 @@ class Library:
         logging.info("Épisode %s : métadonnées mises à jour", episode.id)
 
     def publish(self, episode: Episode, date: str, hour: str, expected: int) -> bool:
+        self.require_index()
         entries = self.state["entries"]
         entry = entries.get(episode.id)
         if episode.replay:
@@ -296,6 +326,8 @@ class Library:
         if entry and filename is None and old.is_file():
             filename = old.name
         if entry and entry["complete"]:
+            if episode.aired < months_ago(datetime.now(TORONTO), 1):
+                return True
             published = self.output / filename if filename is not None else old
             if not published.is_file():
                 raise FileNotFoundError(
