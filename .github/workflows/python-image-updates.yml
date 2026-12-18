@@ -34,7 +34,7 @@ jobs:
           printf '%s\n' "$digest" > .github/python-image-digest
           sed -i -E "s|^FROM python:3\.13-slim(@sha256:[0-9a-f]{64})?$|FROM python:3.13-slim@$digest|" Dockerfile
           grep -Fx "FROM python:3.13-slim@$digest" Dockerfile
-      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03
         with:
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
           branch: automation/update-python-image

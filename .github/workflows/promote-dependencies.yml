@@ -121,7 +121,7 @@ jobs:
             require('./.workflow-code/.github/scripts/promote-dependencies.js').promote({
               source: 'source', stable: 'stable', sha: process.env.MERGE_SHA
             });
-      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03
         with:
           path: stable
           token: ${{ secrets.RELEASE_BOT_TOKEN }}
